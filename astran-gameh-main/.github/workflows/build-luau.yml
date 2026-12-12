@@ -1,0 +1,47 @@
+# Compileaza motorul Luau (WebAssembly) in cloud. Se porneste manual: Actions > Build Luau > Run workflow.
+name: Build Luau
+
+on:
+  workflow_dispatch:
+    inputs:
+      luau_tag:
+        description: Versiunea Luau
+        default: "0.726"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  wasm:
+    runs-on: ubuntu-latest
+    container: emscripten/emsdk:3.1.74
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compileaza
+        working-directory: backend
+        env:
+          LUAU_TAG: ${{ inputs.luau_tag }}
+        run: bash astran_sandbox/build_wasm.sh
+      - name: Compileaza host-ul live (prototip)
+        working-directory: backend
+        env:
+          LUAU_TAG: ${{ inputs.luau_tag }}
+          HOST_CPP: host_live.cpp
+          OUT_TS: luauLiveWasm.ts
+          EXPORTS: _astran_run,_astran_live_start,_astran_live_step,_astran_live_stop,_malloc,_free
+        run: bash astran_sandbox/build_wasm.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: luauLiveWasm
+          path: frontend/src/sandbox/luauLiveWasm.ts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Testeaza motorul nou
+        working-directory: frontend
+        run: node --experimental-strip-types --import ./src/sandbox/register-alias.mjs --test src/sandbox/*.test.mts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: luauWasm
+          path: frontend/src/sandbox/luauWasm.ts
