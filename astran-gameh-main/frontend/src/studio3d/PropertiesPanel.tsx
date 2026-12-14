@@ -210,7 +210,7 @@ export default function PropertiesPanel({ selected, onPatch }: Props) {
       {hasShape ? (
         <>
           <Text style={[styles.lab, { marginTop: 14 }]}>COLOR</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingVertical: 4, alignItems: "center" }}>
+          <ScrollView keyboardShouldPersistTaps="handled" horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingVertical: 4, alignItems: "center" }}>
             {PALETTE.map(c => (
               <Pressable key={c} testID={`prop-color-${c}`} onPress={() => onPatch({ color: c })}
                 style={[styles.swatch, { backgroundColor: c }, primary.color.toLowerCase() === c.toLowerCase() && styles.swatchSel]} />
@@ -229,7 +229,7 @@ export default function PropertiesPanel({ selected, onPatch }: Props) {
           </ScrollView>
 
           <Text style={[styles.lab, { marginTop: 10 }]}>MATERIAL</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, paddingVertical: 4 }}>
+          <ScrollView keyboardShouldPersistTaps="handled" horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, paddingVertical: 4 }}>
             {MATERIALS.map(m => (
               <Pressable key={m} testID={`prop-mat-${m}`} onPress={() => pickMaterial(m)} style={[styles.chipWide, primary.material === m && styles.chipActive]}>
                 <Text style={[styles.chipText, { fontSize: 11 }, primary.material === m && { color: colors.brand }]}>{m}</Text>

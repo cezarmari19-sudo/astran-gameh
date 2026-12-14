@@ -19,7 +19,7 @@ import { cs } from "@/src/i18n/consentStrings";
 
 export default function LoginScreen() {
   const router = useRouter();
-  const { login, loginWithSessionId } = useAuth();
+  const { login, startLinkLogin, loginWithLink } = useAuth();
   const { t, lang } = useI18n();
   const params = useLocalSearchParams<{ google_consent?: string }>();
   const [needConsent, setNeedConsent] = useState(params.google_consent === "1");
@@ -45,22 +45,21 @@ export default function LoginScreen() {
   async function doGoogle() {
     setErr(null);
     try {
-      const redirectUrl = Platform.OS === "web"
+      const baseUrl = Platform.OS === "web"
         ? (typeof window !== "undefined" ? window.location.origin + "/" : "")
         : Linking.createURL("");
+      // leaga intoarcerea de ACEASTA incercare: un link primit de la altcineva nu are acest login_state
+      const state = await startLinkLogin();
+      const redirectUrl = `${baseUrl}?login_state=${encodeURIComponent(state)}`;
       const authUrl = `https://auth.emergentagent.com/?redirect=${encodeURIComponent(redirectUrl)}`;
       if (Platform.OS === "web") {
         if (typeof window !== "undefined") window.location.href = authUrl;
         return;
       }
-      const result = await WebBrowser.openAuthSessionAsync(authUrl, redirectUrl);
+      const result = await WebBrowser.openAuthSessionAsync(authUrl, baseUrl);
       let url: string | null = (result as any)?.url || null;
       if (!url) url = await Linking.getInitialURL();
-      const m = url ? url.match(/[?#&]session_id=([^&#]+)/) : null;
-      if (m) {
-        await loginWithSessionId(decodeURIComponent(m[1]));
-        router.replace("/(tabs)");
-      }
+      if (await loginWithLink(url)) router.replace("/(tabs)");
     } catch (e: any) {
       if (e?.code === "consent_required") setNeedConsent(true);   // cont nou: nu s-a creat nimic
       else setErr(e.message || "Google login failed");
@@ -88,7 +87,7 @@ export default function LoginScreen() {
         style={StyleSheet.absoluteFillObject}
       />
       <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        behavior="padding"
         style={{ flex: 1 }}
       >
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">

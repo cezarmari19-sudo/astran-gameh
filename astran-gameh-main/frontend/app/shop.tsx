@@ -1,6 +1,6 @@
 import { useAccountPassword, withAccountPassword } from "@/src/components/AccountPasswordModal";
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import {
+import { KeyboardAvoidingView,
   View,
   Text,
   StyleSheet,
@@ -653,7 +653,7 @@ function PublishModal({ visible, kind: kindProp, editItem, presetModelId, onClos
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={{ flex: 1, justifyContent: "flex-end" }}>
+      <KeyboardAvoidingView behavior="padding" style={{ flex: 1, justifyContent: "flex-end" }}>
         <Pressable style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.6)" }} onPress={onClose} />
         <ScrollView style={styles.publishSheet} contentContainerStyle={{ paddingBottom: 30 }} keyboardShouldPersistTaps="handled">
           <Text style={styles.sheetTitle}>
@@ -792,7 +792,7 @@ function PublishModal({ visible, kind: kindProp, editItem, presetModelId, onClos
           onClose={() => setShowEditor(false)}
           onSave={() => setShowEditor(false)}
         />
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }

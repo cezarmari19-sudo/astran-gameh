@@ -60,6 +60,7 @@ export type ChatApi = {
 
 export type RealtimeHandle = {
   chat: ChatApi;
+  appearances: Map<string, any>; // user_id -> {body, items}, de la server
   remotePlayers: Map<string, RemotePlayerState>; // starea bruta, "ultima primita" - pastrata pentru roster/UI, NU pentru desenat (vezi getRenderState)
   // Pozitiile INTERPOLATE, gata de desenat, pentru momentul `now` dat (de obicei Date.now()
   // din bucla de randare). Recalculeaza putin la fiecare apel (cateva operatii per jucator) -
@@ -116,6 +117,7 @@ export function connectRealtime(
   // Istoricul de interpolare: ultimele DOUA "poze" reale primite per jucator - vezi
   // getRenderState() mai jos, care interpoleaza intre ele.
   const history = new Map<string, { prev: Sample; next: Sample }>();
+  const appearances = new Map<string, any>();
   let ws: WebSocket | null = null;
   let closedByUs = false;
   let isConnected = false;
@@ -225,11 +227,14 @@ export function connectRealtime(
         if (!msg || typeof msg !== "object") return;
         if (msg.t === "roster" && Array.isArray(msg.players)) {
           for (const p of msg.players) {
-            if (p && typeof p.user_id === "string") applyState(p.user_id, p);
+            if (p && typeof p.user_id === "string") { if (p.appearance) appearances.set(p.user_id, p.appearance); applyState(p.user_id, p); }
           }
         } else if (msg.t === "state" && typeof msg.user_id === "string") {
           applyState(msg.user_id, msg);
+        } else if (msg.t === "appearance" && typeof msg.user_id === "string") {
+          appearances.set(msg.user_id, msg.appearance);
         } else if (msg.t === "join") {
+          if (msg.appearance) appearances.set(msg.user_id, msg.appearance);
           onRosterChange?.(); // fara stare inca - va aparea la primul "state" de la el
         } else if (msg.t === "leave" && typeof msg.user_id === "string") {
           remotePlayers.delete(msg.user_id);
@@ -299,6 +304,7 @@ export function connectRealtime(
 
   return {
     chat,
+    appearances,
     remotePlayers,
     getRenderState,
     sendState: (s) => { pendingState = s; },

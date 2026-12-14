@@ -128,8 +128,11 @@ export async function wsUrl(path: string): Promise<string> {
 export const authApi = {
   register: (body: any) => api("/auth/register", { method: "POST", body: JSON.stringify(body) }),
   login: (body: any) => api("/auth/login", { method: "POST", body: JSON.stringify(body) }),
-  session: (session_id: string, consent?: Record<string, unknown> | null) =>
-    api("/auth/session", { method: "POST", body: JSON.stringify({ session_id, ...(consent || {}) }) }),
+  sessionStart: (previous_verifier?: string) =>
+    api<{ login_state: string; verifier: string; expires_in: number }>("/auth/session/start",
+      { method: "POST", body: JSON.stringify({ previous_verifier }) }),
+  session: (link: { session_id: string; login_state: string; verifier: string }, consent?: Record<string, unknown> | null) =>
+    api("/auth/session", { method: "POST", body: JSON.stringify({ ...(consent || {}), ...link }) }),
   me: () => api("/auth/me"),
   logout: () => api("/auth/logout", { method: "POST" }),
 };

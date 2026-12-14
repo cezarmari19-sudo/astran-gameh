@@ -103,6 +103,7 @@ export default function ModelStudio() {
   const dirty = parts !== savedParts;
   const byId = useMemo(() => byIdMap(parts), [parts]);
   const modelId = useRef<string | null>(routeId);
+  const loadFailed = useRef(false); // modelul nu s-a citit: Save ar inlocui piesele de pe server
 
   const [selIds, setSelIds] = useState<string[]>([]);
   const [multi, setMulti] = useState(false);
@@ -174,8 +175,9 @@ export default function ModelStudio() {
         const loaded = normalizeParts(r?.model?.parts);
         hist.reset(loaded);
         setSavedParts(loaded);
+        loadFailed.current = false;
       } catch (e: any) {
-        if (!cancelled) setErr(e?.message || "Could not load the model");
+        if (!cancelled) { loadFailed.current = true; setErr(e?.message || "Could not load the model"); }
       }
       if (!cancelled) setLoading(false);
     })();
@@ -192,6 +194,7 @@ export default function ModelStudio() {
 
   // ---------- salvare / iesire / publicare ----------
   async function save(): Promise<boolean> {
+    if (loadFailed.current) { showDialog("Nu s-a putut salva", "Proiectul nu s-a încărcat. Redeschide ecranul înainte de a salva, altfel s-ar suprascrie versiunea de pe server."); return false; }
     setSaving(true);
     setErr(null);
     try {
@@ -213,12 +216,17 @@ export default function ModelStudio() {
   }
   saveRef.current = save;
 
+  function exitEditor() {
+    if (router.canGoBack()) router.back();
+    else router.replace("/(tabs)/studio");
+  }
+
   function leave() {
-    if (!dirtyRef.current) { router.back(); return; }
+    if (!dirtyRef.current) { exitEditor(); return; }
     showDialog("Modificări nesalvate", "Vrei să salvezi modelul înainte să ieși?", [
       { text: "Rămâi", style: "cancel" },
-      { text: "Ieși fără salvare", style: "destructive", onPress: () => router.back() },
-      { text: "Salvează", onPress: async () => { if (await saveRef.current()) router.back(); } },
+      { text: "Ieși fără salvare", style: "destructive", onPress: exitEditor },
+      { text: "Salvează", onPress: async () => { if (await saveRef.current()) exitEditor(); } },
     ]);
   }
   leaveRef.current = leave;

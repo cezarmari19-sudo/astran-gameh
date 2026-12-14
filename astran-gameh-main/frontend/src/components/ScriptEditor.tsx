@@ -208,7 +208,7 @@ export default function ScriptEditor({ visible, files, onChange, onClose, onSave
         </View>
 
         <View style={styles.tabsWrap}>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabsRow}>
+          <ScrollView keyboardShouldPersistTaps="handled" horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabsRow}>
             {files.map((f, i) => (
               <Pressable
                 key={f.name}
@@ -226,7 +226,7 @@ export default function ScriptEditor({ visible, files, onChange, onClose, onSave
           </ScrollView>
         </View>
 
-        <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={{ flex: 1 }}>
+        <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
           {!file ? (
             <View style={styles.empty}>
               <MaterialCommunityIcons name="code-braces" size={48} color={colors.brand} />
@@ -286,7 +286,7 @@ export default function ScriptEditor({ visible, files, onChange, onClose, onSave
               )}
 
               {result ? (
-                <ScrollView style={styles.consoleBox} contentContainerStyle={{ padding: spacing.md, gap: 4 }}>
+                <ScrollView keyboardShouldPersistTaps="handled" style={styles.consoleBox} contentContainerStyle={{ padding: spacing.md, gap: 4 }}>
                   {result.output.map((o, i) => (
                     <Text key={`o${i}`} style={[styles.consoleLine, o.level === "warn" && { color: colors.warning }]}>{o.msg}</Text>
                   ))}

@@ -46,7 +46,7 @@ export default function CreateGroup() {
         <Text style={styles.headerTitle}>Create Group</Text>
         <View style={{ width: 26 }} />
       </View>
-      <ScrollView contentContainerStyle={{ padding: spacing.lg, paddingBottom: 60 }}>
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: spacing.lg, paddingBottom: 60 }}>
         <Pressable onPress={pickLogo} style={styles.logoBox}>
           {logo ? <Image source={{ uri: logo }} style={StyleSheet.absoluteFillObject} contentFit="cover" /> : (
             <MaterialCommunityIcons name="account-group-outline" size={36} color={colors.brand} />

@@ -53,7 +53,7 @@ export default function ParentalWait() {
 
   return (
     <SafeAreaView style={styles.root}>
-      <ScrollView contentContainerStyle={styles.pad}>
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.pad}>
         {canOwn ? (
           <>
             <Text style={styles.h1}>{as(lang, "own_title")}</Text>

@@ -133,7 +133,8 @@ export default function WalletScreen() {
       // Formatul de request e DIFERIT pe iOS vs Android (vezi expo-iap) - trimitem
       // amandoua chei, biblioteca o foloseste doar pe cea a platformei curente.
       await requestPurchase({
-        request: { ios: { sku: pkg.package_id }, android: { skus: [pkg.package_id] } },
+        // expo-iap 5+: cheile sunt apple/google. obfuscatedAccountId leaga achizitia Google de contul Astran.
+        request: { apple: { sku: pkg.package_id }, google: { skus: [pkg.package_id], obfuscatedAccountId: user?.user_id } },
         type: "in-app",
       });
       // Rezultatul (succes sau eroare) ajunge in onPurchaseSuccess/onPurchaseError de mai
@@ -315,7 +316,7 @@ export default function WalletScreen() {
       </ScrollView>
 
       <Modal visible={showTransfer} animationType="slide" transparent onRequestClose={() => setShowTransfer(false)}>
-        <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={{ flex: 1, justifyContent: "flex-end" }}>
+        <KeyboardAvoidingView behavior="padding" style={{ flex: 1, justifyContent: "flex-end" }}>
           <Pressable onPress={() => setShowTransfer(false)} style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.6)" }} />
           <ScrollView style={styles.sheet} contentContainerStyle={{ paddingBottom: 30 }} keyboardShouldPersistTaps="handled">
             <Text style={styles.sheetTitle}>{t("transfer")}</Text>

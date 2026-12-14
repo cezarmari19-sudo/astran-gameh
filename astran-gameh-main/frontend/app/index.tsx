@@ -4,71 +4,45 @@ import { Redirect, useRouter } from "expo-router";
 import * as Linking from "expo-linking";
 import * as WebBrowser from "expo-web-browser";
 import { useAuth } from "@/src/context/AuthContext";
+import { parseLoginLink } from "@/src/auth/loginLink";
 import { useI18n } from "@/src/i18n";
 import { PrimaryButton } from "@/src/components/ui";
 import { colors, spacing } from "@/src/theme";
 
 WebBrowser.maybeCompleteAuthSession();
 
-const processedSessionIds = new Set<string>();
-
-function extractSessionId(url: string | null | undefined): string | null {
-  if (!url) return null;
-  const m = url.match(/[?#&]session_id=([^&#]+)/);
-  return m ? decodeURIComponent(m[1]) : null;
-}
-
 export default function Index() {
-  const { user, loading, connectionError, refresh, loginWithSessionId } = useAuth();
+  const { user, loading, connectionError, refresh, loginWithLink } = useAuth();
   const { t } = useI18n();
   const router = useRouter();
   const [retrying, setRetrying] = React.useState(false);
 
   useEffect(() => {
+    const handle = (url: string | null) => {
+      loginWithLink(url).catch((e: any) => {
+        // cont Google nou fara acceptare: nu s-a creat nimic; cerem acceptarea pe ecranul de login
+        if (e?.code === "consent_required") router.replace("/(auth)/login?google_consent=1");
+      });
+    };
     if (Platform.OS === "web" && typeof window !== "undefined") {
-      const sid = extractSessionId(window.location.hash) || extractSessionId(window.location.search);
-      if (sid && !processedSessionIds.has(sid)) {
-        processedSessionIds.add(sid);
-        loginWithSessionId(sid)
-          .then(() => {
-            try {
-              const url = new URL(window.location.href);
-              url.hash = "";
-              url.searchParams.delete("session_id");
-              window.history.replaceState(window.history.state, "", url.toString());
-            } catch {}
-          })
-          .catch((e: any) => {
-            processedSessionIds.delete(sid);
-            // cont Google nou fara acceptare: nu s-a creat nimic; cerem acceptarea pe ecranul de login
-            if (e?.code === "consent_required") router.replace("/(auth)/login?google_consent=1");
-          });
+      const href = window.location.href;
+      if (parseLoginLink(href)) {
+        // scoatem imediat parametrii din bara de adrese / istoric, indiferent de rezultat
+        try {
+          const url = new URL(href);
+          url.hash = "";
+          url.searchParams.delete("session_id");
+          url.searchParams.delete("login_state");
+          window.history.replaceState(window.history.state, "", url.toString());
+        } catch {}
+        handle(href);
       }
       return;
     }
-    (async () => {
-      const initial = await Linking.getInitialURL();
-      const sid = extractSessionId(initial);
-      if (sid && !processedSessionIds.has(sid)) {
-        processedSessionIds.add(sid);
-        loginWithSessionId(sid).catch((e: any) => {
-          processedSessionIds.delete(sid);
-          if (e?.code === "consent_required") router.replace("/(auth)/login?google_consent=1");
-        });
-      }
-    })();
-    const sub = Linking.addEventListener("url", ({ url }) => {
-      const sid = extractSessionId(url);
-      if (sid && !processedSessionIds.has(sid)) {
-        processedSessionIds.add(sid);
-        loginWithSessionId(sid).catch((e: any) => {
-          processedSessionIds.delete(sid);
-          if (e?.code === "consent_required") router.replace("/(auth)/login?google_consent=1");
-        });
-      }
-    });
+    Linking.getInitialURL().then(handle);
+    const sub = Linking.addEventListener("url", ({ url }) => handle(url));
     return () => sub.remove();
-  }, [loginWithSessionId, router]);
+  }, [loginWithLink, router]);
 
   if (loading) {
     return (

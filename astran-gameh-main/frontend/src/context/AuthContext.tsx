@@ -1,6 +1,8 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from "react";
 import { authApi, setToken } from "../api/client";
 import { loadGoogleConsent, clearGoogleConsent } from "../auth/googleConsent";
+import { completeLoginLink } from "../auth/loginLink";
+import { pendingLogin } from "../auth/pendingLogin";
 
 export type User = {
   user_id: string;
@@ -47,7 +49,8 @@ type Ctx = {
   refresh: () => Promise<void>;
   login: (email: string, password: string) => Promise<void>;
   register: (data: { email: string; password: string; username: string; date_of_birth: string; language: string; accept_terms: boolean; accept_privacy: boolean; optional_consents?: Record<string, boolean>; presented_versions?: Record<string, string> | null }) => Promise<User>;
-  loginWithSessionId: (session_id: string) => Promise<void>;
+  startLinkLogin: () => Promise<string>;
+  loginWithLink: (url: string | null | undefined) => Promise<boolean>;
   logout: () => Promise<void>;
   setUser: (u: User | null) => void;
 };
@@ -59,7 +62,8 @@ const AuthContext = createContext<Ctx>({
   refresh: async () => {},
   login: async () => {},
   register: async () => ({} as User),
-  loginWithSessionId: async () => {},
+  startLinkLogin: async () => "",
+  loginWithLink: async () => false,
   logout: async () => {},
   setUser: () => {},
 });
@@ -120,39 +124,50 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [refresh]);
 
   const login = useCallback(async (email: string, password: string) => {
+    await pendingLogin.clear();
     const res = await authApi.login({ email, password });
     await setToken(res.token);
     setUser(res.user);
   }, []);
 
   const register = useCallback(async (data: any) => {
+    await pendingLogin.clear();
     const res = await authApi.register(data);
     await setToken(res.token);
     setUser(res.user);
     return res.user as User;
   }, []);
 
-  const loginWithSessionId = useCallback(async (session_id: string) => {
-    // acceptare colectata inainte (doar relevanta pentru cont NOU; serverul decide si o valideaza)
-    const consent = await loadGoogleConsent();
-    let res: any;
-    try {
-      res = await authApi.session(session_id, consent);
-    } finally {
-      if (consent) await clearGoogleConsent();
-    }
-    await setToken(res.session_token);
-    setUser(res.user);
+  const startLinkLogin = useCallback(async () => {
+    const previous = await pendingLogin.load();
+    const r = await authApi.sessionStart(previous?.verifier);
+    await pendingLogin.save({ login_state: r.login_state, verifier: r.verifier, expires_at: Date.now() + r.expires_in * 1000 });
+    return r.login_state;
   }, []);
 
+  const loginWithLink = useCallback((url: string | null | undefined) =>
+    completeLoginLink(url, pendingLogin, async (link) => {
+      // acceptare colectata inainte (doar relevanta pentru cont NOU; serverul decide si o valideaza)
+      const consent = await loadGoogleConsent();
+      let res: any;
+      try {
+        res = await authApi.session(link, consent);
+      } finally {
+        if (consent) await clearGoogleConsent();
+      }
+      await setToken(res.session_token);
+      setUser(res.user);
+    }), []);
+
   const logout = useCallback(async () => {
+    await pendingLogin.clear();
     try { await authApi.logout(); } catch {}
     await setToken(null);
     setUser(null);
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, loading, connectionError, refresh, login, register, loginWithSessionId, logout, setUser }}>
+    <AuthContext.Provider value={{ user, loading, connectionError, refresh, login, register, startLinkLogin, loginWithLink, logout, setUser }}>
       {children}
     </AuthContext.Provider>
   );

@@ -459,6 +459,7 @@ export default function StudioEditor() {
   // true daca incarcarea fisierelor a esuat: NU salvam proiectul (altfel un Save ar inlocui proiectul
   // de pe server cu cel gol / partial din memorie)
   const projectLoadFailed = useRef(false);
+  const gameLoadFailed = useRef(false); // jocul existent nu s-a citit: Save ar trimite o scena goala
   const [showCode, setShowCode] = useState(false);
   const [ribbon, setRibbon] = useState<RibbonTab>("Home"); // sectiunea activa din bara de unelte
   const [panelH, setPanelH] = useState(PANEL_DEFAULT); // inaltimea panourilor andocate, tinuta minte pe dispozitiv
@@ -633,7 +634,8 @@ export default function StudioEditor() {
   }, []);
 
   useEffect(() => {
-    if (!editingId) return;
+    // jocul creat chiar in acest ecran e deja in memorie: o reincarcare de pe server ar sterge istoricul de Undo
+    if (!editingId || editingId === createdId.current) return;
     (async () => {
       try {
         const r = await api(`/games/${editingId}`);
@@ -700,7 +702,7 @@ export default function StudioEditor() {
           setAssetIds(Array.isArray(ar?.asset_ids) ? ar.asset_ids : []);
         } catch {}
         await loadSceneModels(editingId, loadedScene);
-      } catch (e: any) { setErr(e.message); }
+      } catch (e: any) { gameLoadFailed.current = true; setErr(e.message); }
       setLoading(false);
     })();
   }, [editingId]);
@@ -751,8 +753,14 @@ export default function StudioEditor() {
   const flushDraftRef = useRef(flushDraft);
   flushDraftRef.current = flushDraft;
 
+  // deschis din link direct: nu exista ecran anterior, deci mergem la lista din Studio
+  function exitEditor() {
+    if (router.canGoBack()) router.back();
+    else router.replace("/(tabs)/studio");
+  }
+
   function leave() {
-    if (!needsDraft()) { router.back(); return; }
+    if (!needsDraft()) { exitEditor(); return; }
     showDialog(
       "Ieși fără să salvezi?",
       projectLoadFailed.current
@@ -760,7 +768,7 @@ export default function StudioEditor() {
         : "Modificările nu sunt salvate pe server. Rămân ca ciornă pe acest dispozitiv și te întreb data viitoare.",
       [
         { text: "Rămâi", style: "cancel" },
-        { text: "Ieși", style: "destructive", onPress: () => { flushDraft(); router.back(); } },
+        { text: "Ieși", style: "destructive", onPress: () => { flushDraft(); exitEditor(); } },
       ],
     );
   }
@@ -847,6 +855,7 @@ export default function StudioEditor() {
         color: "#ffffff", scale: 1, visible: true, solid: true,
         ex: Number(geo.size[0].toFixed(3)), ey: Number(geo.size[1].toFixed(3)), ez: Number(geo.size[2].toFixed(3)),
       };
+      if (gameLoadFailed.current) { setErr("Proiectul nu s-a încărcat. Redeschide ecranul înainte de a salva, altfel s-ar suprascrie versiunea de pe server."); return; }
       const nextScene: Scene = { ...scene, objects: [...scene.objects, obj] };
       const sceneRes = await api(`/games/${gameId}`, { method: "PATCH", body: JSON.stringify({ scene: nextScene, ...(sceneRev.current !== null ? { base_scene_rev: sceneRev.current } : {}) }) });
       if (typeof sceneRes?.game?.scene_rev === "number") sceneRev.current = sceneRes.game.scene_rev;
@@ -1056,6 +1065,7 @@ export default function StudioEditor() {
   async function save(opts?: { isPublic?: boolean }) {
     lastSaveOk.current = false;
     lastSaveError.current = null;
+    if (gameLoadFailed.current) { lastSaveError.current = "Proiectul nu s-a încărcat. Redeschide ecranul înainte de a salva, altfel s-ar suprascrie versiunea de pe server."; setErr("Proiectul nu s-a încărcat. Redeschide ecranul înainte de a salva, altfel s-ar suprascrie versiunea de pe server."); return; }
     if (!title || title.length < 2) { setErr("Title too short"); setShowCode(false); setShowMeta(true); return; }
     if (!editingId) {
       // SECURITY: parola de securitate e obligatorie DOAR la crearea unui proiect nou -
@@ -1129,7 +1139,7 @@ export default function StudioEditor() {
       }
       if (typeof savedGame?.scene_rev === "number") sceneRev.current = savedGame.scene_rev;
       if (!editingId && user?.user_id) clearDraft(newDraftId(user.user_id));
-      if (gameId) clearDraft(gameId); // tot ce era in ciorna (cod SI scena) e acum salvat
+      if (gameId && !projectLoadFailed.current) clearDraft(gameId); // tot ce era in ciorna (cod SI scena) e acum salvat
       savedSceneJson.current = JSON.stringify(scene);
       const nowPublic = opts?.isPublic ?? isPublic;
       savedMetaJson.current = metaKey({ ...meta, isPublic: nowPublic });
@@ -1139,7 +1149,8 @@ export default function StudioEditor() {
       setSaved(true);
       setTimeout(() => setSaved(false), 2500);
       if (!editingId && gameId) {
-        router.replace({ pathname: "/studio/edit/[id]", params: { id: gameId } });
+        // Ramanem pe acelasi ecran (fara remontare): Undo, camera si panourile se pastreaza.
+        router.setParams({ id: gameId });
       }
     } catch (e: any) {
       if ((e as any)?.status === 409 && /SCENE_CONFLICT/.test(String(e?.message))) { askSceneConflict(opts); return; }
@@ -1682,6 +1693,19 @@ export default function StudioEditor() {
     router.push({ pathname: "/studio/playtest/[id]", params: { id: editingId } } as any);
   }
 
+  // Play ruleaza versiunea SALVATA; "from: studio" face ca iesirea din joc sa revina in editor.
+  function openPlay() {
+    router.push({ pathname: "/play/[id]", params: { id: String(editingId), from: "studio" } } as any);
+  }
+  function playSaved() {
+    if (!needsDraft()) { openPlay(); return; }
+    showDialog("Modificări nesalvate", "Play rulează ultima versiune salvată. Pentru scena și scripturile nesalvate folosește Test.", [
+      { text: "Anulează", style: "cancel" },
+      { text: "Versiunea salvată", onPress: openPlay },
+      { text: "Testează", onPress: () => setShowTest(true) },
+    ]);
+  }
+
   // ---------- Versiuni, Publish, Save As ----------
   const hasUnsavedChanges = () =>
     projectDirty.current || assetsDirty.current || (savedSceneJson.current !== "" && JSON.stringify(scene) !== savedSceneJson.current);
@@ -1725,7 +1749,9 @@ export default function StudioEditor() {
       assetIds, maxPlayers: maxPlayersText,
     });
     setShowPublish(false);
-    router.push("/studio/create" as any);
+    // ciorna proiectului original ramane pe dispozitiv; editorul e inlocuit de copie (nu raman doua editoare 3D deschise)
+    flushDraft();
+    router.replace("/studio/create" as any);
   }
 
   const publishInput: PublishInput = {
@@ -2067,7 +2093,7 @@ export default function StudioEditor() {
             </Pressable>
           ) : null}
           {inRibbon(ribbon, "play") && editingId ? (
-            <Pressable testID="ribbon-play" onPress={() => router.push({ pathname: "/play/[id]", params: { id: editingId } })} style={styles.toolBtn}>
+            <Pressable testID="ribbon-play" onPress={playSaved} style={styles.toolBtn}>
               <MaterialCommunityIcons name="play" size={22} color={colors.brand} />
               <Text style={styles.toolBtnText}>play</Text>
             </Pressable>
@@ -2184,7 +2210,7 @@ export default function StudioEditor() {
             <Pressable testID="editor-test" onPress={() => setShowTest(true)} style={styles.playBtn}>
               <MaterialCommunityIcons name="flask-outline" size={20} color={colors.brand} />
             </Pressable>
-            <Pressable testID="editor-play" onPress={() => router.push({ pathname: "/play/[id]", params: { id: editingId } })} style={styles.playBtn}>
+            <Pressable testID="editor-play" onPress={playSaved} style={styles.playBtn}>
               <MaterialCommunityIcons name="play" size={20} color={colors.onSurface} />
             </Pressable>
             <Modal visible={showTest} transparent animationType="fade" onRequestClose={() => setShowTest(false)}>
@@ -2309,7 +2335,7 @@ export default function StudioEditor() {
       ) : null}
 
       <Modal visible={showMeta} transparent animationType="slide" onRequestClose={() => setShowMeta(false)}>
-        <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={{ flex: 1, justifyContent: "flex-end" }}>
+        <KeyboardAvoidingView behavior="padding" style={{ flex: 1, justifyContent: "flex-end" }}>
           <Pressable style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.6)" }} onPress={() => setShowMeta(false)} />
           <ScrollView style={styles.sheet} contentContainerStyle={{ paddingBottom: 30 }} keyboardShouldPersistTaps="handled">
             <Text style={styles.sheetTitle}>Game Info</Text>

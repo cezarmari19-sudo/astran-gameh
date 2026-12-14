@@ -184,7 +184,7 @@ export default function AssetPicker({ visible, assetIds, onChange, onClose, onAd
               </Pressable>
             </View>
           ) : (
-            <FlatList
+            <FlatList keyboardShouldPersistTaps="handled"
               data={attached}
               keyExtractor={i => i.item_id}
               contentContainerStyle={{ padding: spacing.md, gap: spacing.sm }}
@@ -227,7 +227,7 @@ export default function AssetPicker({ visible, assetIds, onChange, onClose, onAd
             ) : err ? (
               <View style={styles.center}><Text style={styles.errText}>{err}</Text></View>
             ) : (
-              <FlatList
+              <FlatList keyboardShouldPersistTaps="handled"
                 data={results}
                 keyExtractor={i => i.item_id}
                 contentContainerStyle={{ padding: spacing.md, gap: spacing.sm }}

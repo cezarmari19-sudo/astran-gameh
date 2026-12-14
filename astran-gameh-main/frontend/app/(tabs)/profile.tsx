@@ -1,7 +1,7 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { View, Text, StyleSheet, Pressable, ScrollView, Platform } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { GLView } from "expo-gl";
 import { Renderer } from "expo-three";
@@ -12,10 +12,8 @@ import { AstransPill } from "@/src/components/ui";
 import { colors, radius, spacing } from "@/src/theme";
 import { api } from "@/src/api/client";
 import {
-  Slot, SLOT_DEFS, AvatarBody, Equipped, defaultBody,
-  buildBodyMeshes, layoutBody, bodyHeightWorld, buildEquippedGroup, disposeGroup, SLOT_ANCHOR_Y,
+  AvatarBody, defaultBody, buildBodyMeshes, layoutBody, bodyHeightWorld,
 } from "@/src/avatar/avatarTypes";
-import type { Part } from "@/src/studio3d/modelTypes";
 
 export default function ProfileScreen() {
   const router = useRouter();
@@ -104,13 +102,13 @@ function AvatarPreview() {
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const bodyRef = useRef<ReturnType<typeof buildBodyMeshes> | null>(null);
-  const equippedGroups = useRef<Partial<Record<Slot, THREE.Group>>>({});
   const rafId = useRef<number | null>(null);
   const alive = useRef(true);
   const angle = useRef(0.4);
   const [body, setBody] = useState<AvatarBody>(defaultBody());
-  const [equipped, setEquipped] = useState<Equipped>({});
-  const partsCache = useRef<Record<string, Part[]>>({});
+  // Contextul GL porneste asincron: citeste corpul curent din ref, nu din closure-ul primului render.
+  const latestBody = useRef(body);
+  latestBody.current = body;
 
   useEffect(() => {
     alive.current = true;
@@ -120,67 +118,22 @@ function AvatarPreview() {
     };
   }, []);
 
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     (async () => {
       try {
         const r = await api("/avatar/me");
         const a = r?.avatar;
         if (a?.body) setBody({ ...defaultBody(), ...a.body });
-        if (a?.equipped) setEquipped(a.equipped);
       } catch {
         // preview ramane cu avatarul implicit daca cererea esueaza
       }
     })();
-  }, []);
+  }, []));
 
   useEffect(() => {
     if (!bodyRef.current) return;
     layoutBody(bodyRef.current, body);
   }, [body]);
-
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const s = sceneRef.current;
-      if (!s) return;
-      for (const def of SLOT_DEFS) {
-        const slot = def.key;
-        const itemId = equipped[slot];
-        const existing = equippedGroups.current[slot];
-        if (!itemId) {
-          if (existing) { s.remove(existing); disposeGroup(existing); delete equippedGroups.current[slot]; }
-          continue;
-        }
-        if (existing && (existing.userData as any).itemId === itemId) continue;
-        if (existing) { s.remove(existing); disposeGroup(existing); delete equippedGroups.current[slot]; }
-        let parts = partsCache.current[itemId];
-        if (!parts) {
-          try {
-            // Orice item echipat vine din Clothes Shop (/clothes/...), nu din Shop-ul general
-            // de modele/scripturi (/shop/...) - cele doua magazine au fost separate, dar acest
-            // apel ramasese pe vechiul endpoint si intorcea mereu 404 pentru haine, deci nimic
-            // echipat nu se randa aici.
-            const r = await api(`/clothes/items/${itemId}`);
-            parts = Array.isArray(r?.item?.parts) ? r.item.parts : [];
-            partsCache.current[itemId] = parts;
-          } catch { parts = []; }
-        }
-        if (cancelled || parts.length === 0) continue;
-        const g = buildEquippedGroup(parts);
-        (g.userData as any).itemId = itemId;
-        s.add(g);
-        equippedGroups.current[slot] = g;
-      }
-      const h = bodyHeightWorld(body);
-      (Object.keys(equippedGroups.current) as Slot[]).forEach(slot => {
-        const g = equippedGroups.current[slot];
-        if (!g) return;
-        g.position.set(0, h * (SLOT_ANCHOR_Y[slot] ?? 0.5), 0);
-        g.scale.setScalar(body.width);
-      });
-    })();
-    return () => { cancelled = true; };
-  }, [equipped, body]);
 
   const onContextCreate = async (gl: any) => {
     const { drawingBufferWidth: w, drawingBufferHeight: h } = gl;
@@ -200,15 +153,14 @@ function AvatarPreview() {
 
     const bm = buildBodyMeshes();
     bodyRef.current = bm;
-    layoutBody(bm, body);
+    layoutBody(bm, latestBody.current);
     s.add(bm.group);
-
-    const target = bodyHeightWorld(body) * 0.55;
 
     const render = () => {
       if (!alive.current) return;
       rafId.current = requestAnimationFrame(render);
       angle.current += 0.012;
+      const target = bodyHeightWorld(latestBody.current) * 0.55;
       const r = 2.4;
       camera.position.set(r * Math.sin(angle.current), target, r * Math.cos(angle.current));
       camera.lookAt(0, target, 0);

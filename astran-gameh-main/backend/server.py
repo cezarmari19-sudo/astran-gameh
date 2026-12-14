@@ -268,6 +268,7 @@ from astran_sandbox import consumer as CONS            # drepturile consumatoril
 from astran_sandbox import refunds as REFUNDS          # cereri de rambursare + panou admin
 from astran_sandbox.consumer_routes import make_consumer_router
 from astran_sandbox import email_verification as emailver
+from astran_sandbox import login_link            # login prin link: legat de dispozitiv, unica folosinta
 from astran_sandbox import age_entitlement_service as ENT   # matrice centralizata de acces (varsta/consimtamant/scopuri)
 from astran_sandbox import age_policy as AP            # varsta: DOB, benzi, acces 18+ (decis pe server)
 from astran_sandbox import age_service as age_service  # inregistrare cu DOB, assurance, migrare
@@ -435,8 +436,15 @@ class LoginBody(BaseModel):
     password: str
 
 
+class SessionStartBody(BaseModel):
+    previous_verifier: Optional[str] = Field(default=None, max_length=128)
+
+
 class SessionBody(BaseModel):
-    session_id: str
+    session_id: str = Field(min_length=1, max_length=512)
+    # Obligatorii (validate in google_session): dovada ca autentificarea a fost pornita pe acest dispozitiv.
+    login_state: Optional[str] = Field(default=None, max_length=128)
+    verifier: Optional[str] = Field(default=None, max_length=128)
     # Folosite DOAR cand sesiunea Google creeaza un cont NOU (vezi google_session); ignorate pentru conturi existente.
     accept_terms: StrictBool = False
     accept_privacy: StrictBool = False
@@ -693,6 +701,7 @@ async def startup():
     await db.users.create_index("username", unique=True)
     await db.user_sessions.create_index("session_token", unique=True)
     await db.user_sessions.create_index("expires_at", expireAfterSeconds=0)
+    await login_link.ensure_indexes(db)
     await db.revoked_tokens.create_index("token_hash", unique=True)
     await db.revoked_tokens.create_index("expires_at", expireAfterSeconds=0)
     await db.games.create_index("game_id", unique=True)
@@ -1017,12 +1026,15 @@ async def login(body: LoginBody, request: Request):
         raise _too_many(wait)
     # Dupa 5 incercari ESUATE pentru aceeasi pereche (IP, email) -> blocare 15 min (in MongoDB).
     # Perechea (nu doar emailul) evita ca un atacator sa poata incuia contul altcuiva.
-    scope = f"{ip}|{body.email.strip().lower()}"[:200]
+    email = body.email.strip()  # tastaturile Android adauga des un spatiu la final
+    scope = f"{ip}|{email.lower()}"[:200]
     await psec.ensure_rate_limit_or_raise(db, user_id="login", scope_id=scope, purpose="login")
     # conturile noi au email-ul in litere mici; cele vechi pot avea litere mari - incercam ambele
-    user = await db.users.find_one({"email": body.email})
-    if not user and body.email != body.email.lower():
-        user = await db.users.find_one({"email": body.email.lower()})
+    user = await db.users.find_one({"email": email})
+    if not user:
+        user = await db.users.find_one({"email": email.lower()})
+    if not user:
+        user = await db.users.find_one({"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}})
     if not user or not user.get("password_hash") or not await verify_pw_async(body.password, user["password_hash"]):
         await psec.record_failed_attempt(db, user_id="login", scope_id=scope, purpose="login")
         raise HTTPException(status_code=401, detail="Invalid credentials")
@@ -1033,13 +1045,35 @@ async def login(body: LoginBody, request: Request):
     return {"token": token, "session_token": token, "user": _user_public(user)}
 
 
+_session_start_limiter = SlidingWindowLimiter(20, 900)   # incercari noi / 15 min / IP
+_session_limiter = SlidingWindowLimiter(20, 900)         # finalizari login prin link / 15 min / IP
+
+
+@api.post("/auth/session/start")
+async def google_session_start(body: SessionStartBody, request: Request):
+    wait = _session_start_limiter.hit(_client_ip(request))
+    if wait is not None:
+        raise _too_many(wait)
+    return await login_link.start(db, body.previous_verifier)
+
+
 @api.post("/auth/session")
-async def google_session(body: SessionBody):
+async def google_session(body: SessionBody, request: Request):
+    wait = _session_limiter.hit(_client_ip(request))
+    if wait is not None:
+        raise _too_many(wait)
+    # TOATE verificarile se fac inainte de a intreba brokerul sau de a scrie ceva despre vreun cont.
+    invalid = HTTPException(status_code=401, detail={
+        "code": "login_link_invalid", "message": "Invalid or expired login link. Please sign in again."})
+    if not await login_link.consume(db, body.login_state, body.verifier):
+        raise invalid
+    if not await login_link.claim_session_id(db, body.session_id, DuplicateKeyError):
+        raise invalid
     async with httpx.AsyncClient(timeout=10.0) as h:
         try:
             resp = await h.get(EMERGENT_AUTH_URL, headers={"X-Session-ID": body.session_id})
         except Exception as e:
-            log.error("Emergent auth error: %s", e)
+            log.error("Emergent auth error: %s", type(e).__name__)   # fara session_id in loguri
             raise HTTPException(status_code=401, detail="Auth service unavailable")
     if resp.status_code != 200:
         raise HTTPException(status_code=401, detail="Invalid or used session_id")
@@ -1057,7 +1091,8 @@ async def google_session(body: SessionBody):
         picture = clean_image_ref(data.get("picture"), https_hosts=_AVATAR_HTTPS_HOSTS)
     except ValueError:
         picture = None   # poza nevalida de la broker nu se stocheaza (contul se creeaza oricum)
-    session_token = data.get("session_token") or secrets.token_urlsafe(32)
+    # identificator de sesiune NOU, generat de noi; nu refolosim ce vine de la broker
+    session_token = secrets.token_urlsafe(32)
 
     # case-insensitive, ca in /auth/register (emailul se salveaza cu litere mici acolo): fara asta,
     # "User@Gmail.com" de la Google nu gasea contul "user@gmail.com" si crea un cont duplicat.
@@ -1147,20 +1182,12 @@ async def google_session(body: SessionBody):
                 "status": "completed", "timestamp": now_utc(), "reference": "signup_google",
             })
 
-    try:
-        await db.user_sessions.insert_one({
-            "session_token": session_token,
-            "user_id": user_id,
-            "created_at": now_utc(),
-            "expires_at": now_utc() + timedelta(days=7),
-        })
-    except DuplicateKeyError:
-        # tokenul broker-ului a mai fost folosit: emitem unul nou in loc de 500
-        session_token = secrets.token_urlsafe(32)
-        await db.user_sessions.insert_one({
-            "session_token": session_token, "user_id": user_id,
-            "created_at": now_utc(), "expires_at": now_utc() + timedelta(days=7),
-        })
+    await db.user_sessions.insert_one({
+        "session_token": session_token,
+        "user_id": user_id,
+        "created_at": now_utc(),
+        "expires_at": now_utc() + timedelta(days=7),
+    })
     resp_body = {"session_token": session_token, "token": session_token, "user": _user_public(user)}
     if password_login_reset:
         # clientul poate informa utilizatorul: parola veche nu mai e valida (autentificare doar Google)
@@ -1388,7 +1415,7 @@ async def search_users(q: str = "", current=Depends(get_current_user)):
 async def get_user_public(user_id: str, current=Depends(get_current_user)):
     """Profil public minimal - folosit de pagina de joc pentru a face creatorul clickabil,
     si de orice alt loc care trebuie sa arate 'cine e acest user' fara date private."""
-    u = await db.users.find_one({"user_id": user_id}, {"_id": 0, "password_hash": 0})
+    u = await db.users.find_one({"user_id": user_id, "deletion_state": {"$exists": False}}, {"_id": 0, "password_hash": 0})
     if not u:
         raise HTTPException(status_code=404, detail="User not found")
     return {"user": {**_user_public_minimal(u), "contact_restricted": not contact_policy.users_contact_allowed(AP.derive_category_doc(current), AP.derive_category_doc(u))}}
@@ -2944,6 +2971,8 @@ async def transfer_astrans(body: TransferBody, current=Depends(get_current_user)
         existing = await db.astran_ledger.find_one(
             {"idempotency_key": idem, "user_id": current["user_id"]}, {"_id": 0})
         if existing:
+            if existing.get("counterparty_id") != recipient["user_id"] or existing.get("amount") != body.amount:
+                raise HTTPException(status_code=409, detail="Idempotency key already used for a different transfer")
             return {"ok": True, "transaction": existing, "idempotent": True}
 
     cfg = await db.platform_config.find_one({"key": "transfer_fees"}, {"_id": 0})
@@ -3197,6 +3226,11 @@ class GooglePlayProvider(PaymentProvider):
         # purchaseState: 0 = achitata, 1 = anulata, 2 = in asteptare (ex: plata in numerar)
         if data.get("purchaseState") != 0:
             return VerifyResult(False, detail="Purchase not completed")
+        # Legarea de cont: aplicatia trimite user_id ca obfuscatedAccountId. Achizitiile facute de versiuni vechi nu il au.
+        # transient=True: aplicatia NU consuma achizitia, deci proprietarul o poate revendica dupa ce se autentifica.
+        owner = data.get("obfuscatedExternalAccountId")
+        if owner and owner != user["user_id"]:
+            return VerifyResult(False, detail="This purchase belongs to another account", transient=True)
         if await db.payment_reversed_refs.find_one({"ref": token}, {"_id": 1}):
             return VerifyResult(False, detail="This purchase was refunded")
         return VerifyResult(True, external_id=token)
@@ -3340,6 +3374,8 @@ async def buy_astrans(body: BuyBody, current=Depends(get_current_user)):
     if result.external_id:
         existing = await db.astran_ledger.find_one({"provider_ref": result.external_id}, {"_id": 0})
         if existing:
+            if existing.get("user_id") != current["user_id"]:
+                raise HTTPException(status_code=409, detail="This payment was already used")
             return {"ok": True, "credited": 0, "transaction": existing, "idempotent": True,
                     "order": CONS.public_order(await CONS.get_order_for_tx(db, existing["tx_id"]))}
 
@@ -3431,6 +3467,11 @@ async def stripe_create_intent(body: StripeIntentBody, current=Depends(get_curre
             {"checkout_id": ctx.checkout["checkout_id"], "payment_started": {"$exists": False}}, {"$set": {"payment_started": now_utc()}})
         if claimed.matched_count != 1:
             raise HTTPException(status_code=409, detail={"code": "checkout_already_used", "message": "Start a new checkout"})
+    async def release_checkout() -> None:
+        if ctx.checkout:
+            await db.consumer_checkouts.update_one(
+                {"checkout_id": ctx.checkout["checkout_id"]}, {"$unset": {"payment_started": ""}})
+
     async with httpx.AsyncClient(timeout=10.0) as h:
         try:
             r = await h.post(
@@ -3445,9 +3486,11 @@ async def stripe_create_intent(body: StripeIntentBody, current=Depends(get_curre
             )
         except Exception as e:  # noqa: BLE001
             log.error("Stripe create intent error: %s", e)
+            await release_checkout()
             raise HTTPException(status_code=503, detail="Stripe unavailable")
     if r.status_code != 200:
         log.error("Stripe create intent rejected: %s", r.text[:300])
+        await release_checkout()
         raise HTTPException(status_code=502, detail="Could not create the payment")
     data = r.json()
     return {"payment_intent_id": data["id"], "client_secret": data.get("client_secret"),
@@ -3641,8 +3684,12 @@ if make_clothes_router is not None:
     api.include_router(make_clothes_router(get_current_user, db))
 
 # Avatar Editor: /api/avatar/me, /api/avatar/slots
+async def _push_appearance(user_id, appearance):
+    from realtime import push_appearance
+    await push_appearance(user_id, appearance)
+
 if make_avatar_router is not None:
-    api.include_router(make_avatar_router(get_current_user, db))
+    api.include_router(make_avatar_router(get_current_user, db, on_change=_push_appearance))
 
 # Setari de player: /api/settings/me (GET/PUT) - vezi astran_sandbox/user_settings_routes.py
 if make_user_settings_router is not None:

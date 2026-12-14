@@ -145,7 +145,7 @@ export default function GameAccessManager({ visible, gameId, onClose }: { visibl
           {loading ? (
             <ActivityIndicator color={colors.brand} style={{ marginTop: 20 }} />
           ) : (
-            <ScrollView style={{ maxHeight: 360 }} contentContainerStyle={{ paddingBottom: 12 }}>
+            <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 360 }} contentContainerStyle={{ paddingBottom: 12 }}>
               {!showAdd && !editingPathsFor && (tab === "editors" ? collaborators : testers).length === 0 ? (
                 <Text style={styles.empty}>{tab === "editors" ? "No editors yet." : "No testers yet."}</Text>
               ) : null}

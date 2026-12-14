@@ -24,6 +24,7 @@ clothes_routes.py.
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -71,13 +72,30 @@ def default_body() -> dict:
     }
 
 
+LOOK_KEYS = ("head_shape", "shirt", "pants", "jacket", "shoes", "hair", "hat", "glasses", "face_acc",
+             "back", "neck", "eyes", "mouth", "brows")
+LOOK_COLORS = ("shirt_color", "pants_color", "jacket_color", "shoes_color", "hair_color", "hat_color")
+
+
+def clean_look(raw) -> dict:
+    """Doar chei cunoscute; id-urile au format strict (catalogul e în frontend), culorile sunt hex."""
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for keys, pattern in ((LOOK_KEYS, r"[a-z0-9_]{1,24}"), (LOOK_COLORS, r"#[0-9a-fA-F]{6}")):
+        for k in keys:
+            v = raw.get(k)
+            if isinstance(v, str) and re.fullmatch(pattern, v):
+                out[k] = v.lower()
+    return out
+
+
 def clean_body(raw: Optional[dict]) -> dict:
     raw = raw or {}
     d = default_body()
     color = raw.get("skin_color")
-    import re
     hexre = re.compile(r"^#[0-9a-fA-F]{6}\Z")
-    return {
+    out = {
         "height": _clamp(raw.get("height"), 0.7, 1.4, d["height"]),
         "width": _clamp(raw.get("width"), 0.7, 1.4, d["width"]),
         "proportions": _clamp(raw.get("proportions"), 0.7, 1.3, d["proportions"]),
@@ -85,6 +103,10 @@ def clean_body(raw: Optional[dict]) -> dict:
         "skin_color": color.lower() if isinstance(color, str) and hexre.match(color) else d["skin_color"],
         "body_shape": raw.get("body_shape") if raw.get("body_shape") in BODY_SHAPES else d["body_shape"],
     }
+    look = clean_look(raw.get("look"))
+    if look:
+        out["look"] = look
+    return out
 
 
 def default_avatar(user_id: str) -> dict:
@@ -101,7 +123,28 @@ class SaveAvatarBody(BaseModel):
     equipped: dict[str, Optional[str]] = Field(default_factory=dict)
 
 
-def make_avatar_router(get_current_user, db) -> APIRouter:
+async def public_appearance(db, user_id: str) -> dict:
+    """Aspectul vizibil celorlalti: corp + itemele ECHIPATE (si inca detinute), citite din DB."""
+    doc = await db.user_avatars.find_one({"user_id": user_id}, {"_id": 0}) or {}
+    ids = [v for v in (doc.get("equipped") or {}).values() if v]
+    items = []
+    if ids:
+        bought = await db.clothes_purchases.find({"user_id": user_id, "item_id": {"$in": ids}, "pending": {"$ne": True}}).to_list(len(ids))
+        owned = {p["item_id"] for p in bought}
+        for d in await db.clothes_items.find({"item_id": {"$in": ids}}, {"_id": 0}).to_list(len(ids)):
+            free = d.get("price") == 0 and d.get("is_public")
+            parts = (d.get("model") or {}).get("parts")
+            if not (free or d.get("owner_id") == user_id or d["item_id"] in owned):
+                continue
+            if d.get("render_kind") == "texture":
+                if d.get("texture_url"):  # imaginea se descarca separat, o data per client
+                    items.append({"item_id": d["item_id"], "slot": d.get("slot"), "texture": True})
+            elif isinstance(parts, list):
+                items.append({"item_id": d["item_id"], "slot": d.get("slot"), "parts": parts})
+    return {"body": clean_body(doc.get("body")), "items": items}
+
+
+def make_avatar_router(get_current_user, db, on_change=None) -> APIRouter:
     router = APIRouter(prefix="/avatar", tags=["avatar"])
     indexes_ready = False
 
@@ -153,6 +196,16 @@ def make_avatar_router(get_current_user, db) -> APIRouter:
     async def get_inventory(current=Depends(get_current_user)):
         docs = await owned_clothes_items(current["user_id"])
         return {"items": [_inventory_item(d) for d in docs]}
+
+    @router.get("/texture/{item_id}")
+    async def get_texture(item_id: str, current=Depends(get_current_user)):
+        """Textura unei haine: detinuta de cel care cere sau purtata de cineva."""
+        doc = await db.clothes_items.find_one({"item_id": item_id, "render_kind": "texture"}, {"_id": 0})
+        if doc and doc.get("texture_url"):
+            worn = await db.user_avatars.find_one({"$or": [{"equipped.shirt": item_id}, {"equipped.pants": item_id}]})
+            if worn or any(d["item_id"] == item_id for d in await owned_clothes_items(current["user_id"])):
+                return {"texture_url": doc["texture_url"]}
+        raise HTTPException(status_code=404, detail="Texture not found")
 
     @router.get("/me")
     async def get_my_avatar(current=Depends(get_current_user)):
@@ -213,6 +266,15 @@ def make_avatar_router(get_current_user, db) -> APIRouter:
             upsert=True,
         )
         doc = await db.user_avatars.find_one({"user_id": current["user_id"]}, {"_id": 0})
+        if on_change is not None:
+            try:
+                await on_change(current["user_id"], await public_appearance(db, current["user_id"]))
+            except Exception:  # noqa: BLE001 - avatarul e deja salvat; ceilalti il primesc la reconectare
+                log.warning("appearance push failed", exc_info=True)
         return {"avatar": doc}
+
+    @router.get("/appearance")
+    async def my_appearance(current=Depends(get_current_user)):
+        return await public_appearance(db, current["user_id"])
 
     return router

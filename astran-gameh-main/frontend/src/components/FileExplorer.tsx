@@ -194,7 +194,7 @@ export default function FileExplorer({
         </Pressable>
       </View>
 
-      <ScrollView style={styles.tree} contentContainerStyle={{ paddingVertical: 6 }}>
+      <ScrollView keyboardShouldPersistTaps="handled" style={styles.tree} contentContainerStyle={{ paddingVertical: 6 }}>
         {tree.length === 0 ? (
           <Text style={styles.emptyText}>No files yet. Tap the file icon above to create one.</Text>
         ) : (
@@ -287,7 +287,7 @@ export default function FileExplorer({
         <Pressable style={styles.sheetBackdrop} onPress={() => setMovePicker(null)}>
           <Pressable style={styles.sheetBox} onPress={(e: any) => e.stopPropagation?.()}>
             <Text style={styles.sheetTitle} numberOfLines={1}>Move "{movePicker ? movePicker.path.split("/").pop() : ""}"</Text>
-            <ScrollView style={{ maxHeight: 320 }}>
+            <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 320 }}>
               {folderOptions
                 .filter(dest => {
                   if (!movePicker) return true;

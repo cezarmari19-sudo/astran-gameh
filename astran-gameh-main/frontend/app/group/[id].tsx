@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from "react";
-import { View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator, Alert, Modal, TextInput, Share } from "react-native";
+import { KeyboardAvoidingView, View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator, Alert, Modal, TextInput, Share } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
 import { Image } from "expo-image";
@@ -90,7 +90,7 @@ export default function GroupPage() {
         ) : <View style={{ width: 22 }} />}
       </View>
 
-      <ScrollView contentContainerStyle={{ padding: spacing.lg, paddingBottom: 60 }}>
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: spacing.lg, paddingBottom: 60 }}>
         <View style={styles.topCard}>
           {group.logo_url ? <Image source={{ uri: group.logo_url }} style={styles.logo} contentFit="cover" /> : (
             <View style={[styles.logo, { alignItems: "center", justifyContent: "center" }]}><MaterialCommunityIcons name="account-group" size={32} color={colors.brand} /></View>
@@ -162,7 +162,7 @@ export default function GroupPage() {
       </Modal>
 
       <Modal visible={showSettings} transparent animationType="slide" onRequestClose={() => setShowSettings(false)}>
-        <View style={{ flex: 1, justifyContent: "flex-end" }}>
+        <KeyboardAvoidingView behavior="padding" style={{ flex: 1, justifyContent: "flex-end" }}>
           <Pressable style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.6)" }} onPress={() => setShowSettings(false)} />
           <View style={styles.settingsSheet}>
             <Text style={styles.sheetTitle}>Group Settings</Text>
@@ -185,7 +185,7 @@ export default function GroupPage() {
             </View>
             <View style={{ marginTop: 16 }}><PrimaryButton label="Save" onPress={saveSettings} /></View>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </SafeAreaView>
   );

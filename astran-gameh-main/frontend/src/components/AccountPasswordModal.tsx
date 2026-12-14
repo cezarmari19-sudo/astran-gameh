@@ -15,7 +15,7 @@ export function AccountPasswordModal({ visible, wrong, onSubmit, onCancel }: {
   const cancel = () => { setPw(""); onCancel(); };
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={cancel}>
-      <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={styles.backdrop}>
+      <KeyboardAvoidingView behavior="padding" style={styles.backdrop}>
         <View style={styles.card} testID="account-password-modal">
           <Text style={styles.title}>{t("account_password_title")}</Text>
           <Text style={styles.body}>{t("account_password_body")}</Text>

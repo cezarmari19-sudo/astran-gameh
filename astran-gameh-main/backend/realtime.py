@@ -133,6 +133,8 @@ class RedisBridge:
         self._client = redis_asyncio.from_url(self._redis_url, decode_responses=True)
         await self._client.ping()
         self._pubsub = self._client.pubsub()
+        # redis-py: listen() se opreste imediat daca nu exista niciun abonament; canalul permanent o tine in viata.
+        await self._pubsub.subscribe(self._channel("_keepalive"))
         self._listen_task = asyncio.create_task(self._listen_loop())
         log.info("RedisBridge conectat (process_id=%s)", PROCESS_ID)
 
@@ -161,6 +163,15 @@ class RedisBridge:
             log.warning("Redis publish a esuat (instance_id=%s)", instance_id, exc_info=True)
 
     async def _listen_loop(self) -> None:
+        # O eroare (retea, mesaj defect) nu trebuie sa opreasca definitiv receptia intre procese.
+        while True:
+            try:
+                await self._consume()
+            except Exception:  # noqa: BLE001 - CancelledError nu e prins, deci close() functioneaza
+                log.warning("Redis listen intrerupt, reincerc", exc_info=True)
+            await asyncio.sleep(1)
+
+    async def _consume(self) -> None:
         assert self._pubsub is not None
         async for raw in self._pubsub.listen():
             if raw is None or raw.get("type") != "message":
@@ -198,6 +209,7 @@ MAX_STATE_MSG_CHARS = 2000
 # (buclă fara throttle) nu poate innea restul camerei cu trafic.
 STATE_RATE_LIMIT_PER_SEC = 30
 
+SAFE_ANIMS = ("idle", "walk", "run", "jump", "fall", "land")  # nu sunt text liber
 STATE_FIELDS = ("x", "y", "z", "ry", "anim")
 
 
@@ -207,6 +219,7 @@ class _RoomMember:
     user_id: str
     username: str
     last_state: dict = field(default_factory=dict)
+    appearance: Optional[dict] = None  # din DB, niciodata de la client
     msg_times: list = field(default_factory=list)  # timestamps recente (monotonic), pt rate-limit
     # CHAT: varsta la momentul conectarii (din DB, NU de la client) - doar o presupunere initiala;
     # chat_core o reverifica din DB la fiecare mesaj/livrare. chat_limiter: anti-spam per conexiune.
@@ -305,7 +318,7 @@ def _split_by_category(members: list, sender_cat: Optional[str]) -> tuple[list, 
 async def _fan_out_state(members: list, payload: dict, sender_cat: Optional[str]) -> None:
     """`state` contine `anim` = text liber (<=32 caractere): un canal de comunicare ocolit. Il livram doar
     membrilor compatibili cu expeditorul (contact_policy); ceilalti primesc aceeasi stare FARA `anim`."""
-    if "anim" not in payload:
+    if "anim" not in payload or payload["anim"] in SAFE_ANIMS:
         await fan_out([m.ws for m in members], json.dumps(payload))
         return
     ok, other = _split_by_category(members, sender_cat)
@@ -316,6 +329,19 @@ async def _fan_out_state(members: list, payload: dict, sender_cat: Optional[str]
 
 
 hub = RealtimeHub()
+
+
+async def push_appearance(user_id: str, appearance: dict) -> None:
+    """Trimite noul avatar tuturor din camerele in care e userul (inclusiv lui), si prin Redis."""
+    for instance_id, room in list(hub.rooms.items()):
+        member = room.members.get(user_id)
+        if member is None:
+            continue
+        member.appearance = appearance
+        payload = {"t": "appearance", "user_id": user_id, "appearance": appearance}
+        await fan_out([m.ws for m in list(room.members.values())], json.dumps(payload))
+        if hub.redis is not None:
+            await hub.redis.publish(instance_id, {**payload, "cat": member.age_category})
 try:
     from astran_sandbox import privacy as _privacy
     _privacy.register_disconnector(hub.disconnect_user)
@@ -434,6 +460,11 @@ def make_realtime_router(resolve_user_from_token: Callable[[str], Awaitable[Opti
             chat_limiter=ChatLimiter(),
             age_category=_cp.category_of(_chat_tier(user)),   # treapta; None = necunoscuta/limitat/fara scopul `messaging`
         )
+        try:
+            from astran_sandbox.avatar_routes import public_appearance   # import la folosire: nu leaga chat-ul de API
+            member.appearance = await public_appearance(db, user_id)
+        except Exception:  # noqa: BLE001 - jocul merge si fara; clientii folosesc corpul implicit
+            log.warning("appearance load failed", exc_info=True)
         previous = room.members.get(user_id)
         room.members[user_id] = member
         if previous is not None:
@@ -461,11 +492,11 @@ def make_realtime_router(resolve_user_from_token: Callable[[str], Awaitable[Opti
                 if m.user_id == user_id:
                     continue
                 st = dict(m.last_state)
-                if not _cp.chat_allowed(m.age_category, member.age_category):
+                if st.get("anim") not in SAFE_ANIMS and not _cp.chat_allowed(m.age_category, member.age_category):
                     st.pop("anim", None)   # text liber (anim) doar intre aceeasi categorie de varsta
-                roster.append({"user_id": m.user_id, "username": m.username, **st})
+                roster.append({"user_id": m.user_id, "username": m.username, "appearance": m.appearance, **st})
             await websocket.send_text(json.dumps({"t": "roster", "players": roster}))
-            await broadcast({"t": "join", "user_id": user_id, "username": username}, except_user_id=user_id)
+            await broadcast({"t": "join", "user_id": user_id, "username": username, "appearance": member.appearance}, except_user_id=user_id)
             await chat.on_join(room, member)
 
             while True:

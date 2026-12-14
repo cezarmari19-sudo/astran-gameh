@@ -373,7 +373,7 @@ export default function PrivacyDataSection() {
       <Modal visible={mode !== null} transparent animationType="fade" onRequestClose={close}>
         <View style={styles.overlay}>
           <View style={styles.card}>
-            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ gap: spacing.sm }}>
+            <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={{ gap: spacing.sm }}>
               {loadingStatus ? <ActivityIndicator color={colors.brand} /> : null}
 
               {/* ------------------------------- EXPORT ------------------------------- */}

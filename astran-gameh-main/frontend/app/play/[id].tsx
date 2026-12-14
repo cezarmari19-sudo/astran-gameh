@@ -14,8 +14,9 @@ import { PhysicsWorld, MaterialDef, DEFAULT_MATERIAL, PhysicsShapeType } from "@
 import { SceneTerrain, heightAt, isValidTerrain } from "@/src/studio/terrain";
 import { resolveLighting, LIGHTING_DEFAULTS } from "@/src/studio/lighting";
 import { buildTerrainMesh, buildWaterMesh } from "@/src/studio/terrainMesh";
-import { AvatarBody, defaultBody, buildBodyMeshes, layoutBody, bodyHeightWorld } from "@/src/avatar/avatarTypes";
+import { AvatarBody, defaultBody, buildBodyMeshes, layoutBody, bodyHeightWorld, animateBody, pickAnim } from "@/src/avatar/avatarTypes";
 import type { Part } from "@/src/studio3d/modelTypes";
+import { buildAvatar, castShadows, disposeTree, Appearance } from "@/src/avatar/appearance";
 import { createObject, applyLocalTransform, applyMaterial, normalizeParts } from "@/src/studio3d/modelTypes";
 import SettingsModalShell from "@/src/components/SettingsModalShell";
 import { usePlayerSettings, GraphicsQuality } from "@/src/hooks/usePlayerSettings";
@@ -238,7 +239,7 @@ type TouchXY = { x: number; y: number };
 
 // testMode: pornit din Studio (app/studio/playtest/[id].tsx) pe un snapshot al editorului - vezi src/play/playtest.ts.
 export default function PlayScreen({ testMode = false, onRestart }: { testMode?: boolean; onRestart?: () => void } = {}) {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, from } = useLocalSearchParams<{ id: string; from?: string }>();
   const router = useRouter();
   const { width: screenW, height: screenH } = useWindowDimensions();
   // Playtest: snapshot-ul (copie profunda) al scenei/scripturilor din Studio; null in jocul obisnuit.
@@ -286,6 +287,10 @@ export default function PlayScreen({ testMode = false, onRestart }: { testMode?:
   const sandboxRef = useRef<ScriptSandboxHandle>(null);
   const avatarBodyRef = useRef<AvatarBody>(defaultBody());
   const characterPartsRef = useRef<Part[] | null>(null);
+  const localItemsRef = useRef<Appearance["items"]>([]);
+  const localLookRef = useRef<any>(null); // ultimul aspect propriu aplicat din realtime
+  const motionRef = useRef({ x: 0, y: 0, z: 0, t: 0, speed: 0, vy: 0, air: false, landed: 0 });
+  const myIdRef = useRef("");
   const characterConfigRef = useRef<CharacterConfig>({}); // Avatar Editor: personalizarea peste modelul personajului
   const spawnPointRef = useRef<{ x: number; y: number; z: number; ry: number }>({ x: 0, y: 0, z: 0, ry: 0 });
   const checkpointsRef = useRef<SpawnRuntime[]>([]);
@@ -682,11 +687,13 @@ export default function PlayScreen({ testMode = false, onRestart }: { testMode?:
       try {
         const [g, me] = await Promise.all([api(`/games/${id}`), api("/auth/me")]);
         if (cancelled) return;
+        myIdRef.current = me?.user?.user_id ?? me?.user_id ?? "";
         setGame(draftRef.current ? { ...g.game, scene: draftRef.current.scene } : g.game);
 
         try {
-          const av = await api("/avatar/me");
-          if (av?.avatar?.body) avatarBodyRef.current = { ...defaultBody(), ...av.avatar.body };
+          const av = await api("/avatar/appearance");
+          if (av?.body) avatarBodyRef.current = { ...defaultBody(), ...av.body };
+          localItemsRef.current = av?.items ?? [];
         } catch (e) { console.log("[play] avatar load failed", e); }
 
         // Personajul custom al jocului vine de la endpointul DEDICAT al jocului: /shop/items/{id} da
@@ -818,26 +825,24 @@ export default function PlayScreen({ testMode = false, onRestart }: { testMode?:
       group.scale.set(ts.x, ts.y, ts.z);
       playerHalfHeight.current = 0.6 * ts.y; // coliziunea pe verticala urmeaza inaltimea; raza orizontala ramane cea implicita
     } else {
-      const bm = buildBodyMeshes();
-      layoutBody(bm, avatarBodyRef.current);
-      group.add(bm.group);
+      group.add(buildAvatar({ body: avatarBodyRef.current, items: localItemsRef.current }));
       playerHalfHeight.current = bodyHeightWorld(avatarBodyRef.current) / 2;
     }
     return group;
   }
-  // Figura generica pentru un jucator de la distanta (vezi useRealtime.ts) - NU e avatarul
-  // lui real (culoare/haine), pentru ca protocolul de sincronizare trimite doar pozitie/
-  // rotatie/animatie, nu si configuratia corpului lui - e o limitare reala, documentata si
-  // in realtime.py. Un capsul simplu, colorat distinct, e suficient ca sa se vada "cineva e
-  // acolo si se misca", fara sa pretinda ca arata exact ca jucatorul respectiv.
-  function buildRemotePlayerMesh(): THREE.Group {
-    const group = new THREE.Group();
-    const body = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.32, 0.9, 4, 8),
-      new THREE.MeshStandardMaterial({ color: 0x4ea8ff })
-    );
-    body.position.y = 0.95;
-    group.add(body);
+  // Mod A: avatarul Astran al acelui jucator. Mod B: personajul custom al jocului (fara componente Astran).
+  function buildRemotePlayerMesh(look?: Appearance): THREE.Group {
+    let group: THREE.Group;
+    if (characterPartsRef.current?.length) {
+      const half = playerHalfHeight.current;
+      group = buildPlayerVisual();
+      playerHalfHeight.current = half;
+    } else {
+      group = new THREE.Group();
+      group.add(buildAvatar(look));
+    }
+    group.userData.look = look;
+    castShadows(group);
     return group;
   }
   function resolveCollisions(next: THREE.Vector3, prev: THREE.Vector3): THREE.Vector3 {
@@ -890,6 +895,15 @@ const onContextCreate = async (gl: any) => {
     scene.add(dir);
     scene.add(hemi);
     scene.add(fill);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
+    dir.castShadow = true;
+    dir.shadow.mapSize.setScalar(quality === "low" ? 512 : 1024);
+    Object.assign(dir.shadow.camera, { left: -12, right: 12, top: 12, bottom: -12, near: 0.5, far: 60 });
+    dir.shadow.camera.updateProjectionMatrix();
+    dir.shadow.bias = -0.0005;
+    dir.shadow.normalBias = 0.03;
+    dir.userData.offset = dir.position.clone().normalize().multiplyScalar(20);
     lightsRef.current = { ambient, dir, hemi, fill, scale: { ambient: L.ambient / LIGHTING_DEFAULTS.ambient, sun: L.sun / LIGHTING_DEFAULTS.sun } };
     applyGraphicsLevel(lightsRef.current, graphicsLevelRef.current);
 
@@ -898,6 +912,7 @@ const onContextCreate = async (gl: any) => {
       new THREE.MeshStandardMaterial({ color: new THREE.Color(game.scene?.ground || "#1A1D21") })
     );
     ground.rotation.x = -Math.PI / 2;
+    ground.receiveShadow = true;
     scene.add(ground);
     // Terrain Editor: terenul creat in Studio inlocuieste solul plat (jucatorul merge pe el prin groundHeightAt).
     // Corpurile fizice create din scripturi raman pe planul y=0 (vezi PhysicsWorld.addGroundPlane).
@@ -976,7 +991,9 @@ camPolar.current = preserved.camPolar;
       facingAngle.current = (initial.ry * Math.PI) / 180;
     }
 
+    scene.traverse((o: any) => { if (o.isMesh) o.receiveShadow = true; });
     const playerGroup = buildPlayerVisual();
+    castShadows(playerGroup);
     playerGroup.position.copy(pos.current);
     scene.add(playerGroup);
     playerGroupRef.current = playerGroup;
@@ -1137,9 +1154,28 @@ camPolar.current = preserved.camPolar;
         // Multiplayer live: trimitem starea noastra (nu mai des decat SEND_INTERVAL_MS din
         // useRealtime.ts - sendState doar retine "ultima stare", nu trimite pe retea aici)
         // si desenam/actualizam/stergem mesh-urile celorlalti jucatori din aceeasi instanta.
+        const m = motionRef.current;
+        const dt = Math.min(0.1, m.t ? (now - m.t) / 1000 : 1 / 60) || 1 / 60;
+        const moved = Math.hypot(pos.current.x - m.x, pos.current.z - m.z);
+        m.speed += ((moved < 1 ? moved / dt : 0) - m.speed) * 0.3;
+        m.vy = (pos.current.y - m.y) / dt;
+        if (groundedRef.current && m.air) m.landed = now;
+        Object.assign(m, { x: pos.current.x, y: pos.current.y, z: pos.current.z, t: now, air: !groundedRef.current });
+        const localAnim = pickAnim(groundedRef.current, m.vy, m.speed, now - m.landed);
+        const mine = realtimeRef.current?.appearances.get(myIdRef.current);
+        if (mine && mine !== localLookRef.current && playerGroupRef.current && sceneRef.current && !characterPartsRef.current?.length) {
+          localLookRef.current = mine;
+          avatarBodyRef.current = { ...defaultBody(), ...mine.body };
+          localItemsRef.current = mine.items;
+          const old = playerGroupRef.current, next = buildPlayerVisual();
+          next.position.copy(old.position); next.rotation.copy(old.rotation); next.visible = old.visible;
+          castShadows(next);
+          sceneRef.current.remove(old); disposeTree(old);
+          sceneRef.current.add(next); playerGroupRef.current = next;
+        }
         realtimeRef.current?.sendState({
           x: pos.current.x, y: pos.current.y, z: pos.current.z, ry: facingAngle.current,
-          anim: !groundedRef.current ? "jump" : moveMag > 0.05 ? "walk" : "idle",
+          anim: localAnim,
         });
         if (realtimeRef.current && sceneRef.current) {
           // Pozitii INTERPOLATE (vezi getRenderState in useRealtime.ts), nu brute - altfel
@@ -1148,13 +1184,18 @@ camPolar.current = preserved.camPolar;
           const meshes = remoteMeshesRef.current;
           for (const [uid, state] of remotes) {
             let mesh = meshes.get(uid);
+            const look = realtimeRef.current.appearances.get(uid);
+            if (mesh && mesh.userData.look !== look && !characterPartsRef.current?.length) {
+              sceneRef.current.remove(mesh); disposeTree(mesh); meshes.delete(uid); mesh = undefined;
+            }
             if (!mesh) {
-              mesh = buildRemotePlayerMesh();
+              mesh = buildRemotePlayerMesh(look);
               sceneRef.current.add(mesh);
               meshes.set(uid, mesh);
             }
             mesh.position.set(state.x, state.y, state.z);
             mesh.rotation.y = state.ry;
+            animateBody(mesh, state.anim, dt);
           }
           for (const [uid, mesh] of meshes) {
             if (!remotes.has(uid)) {
@@ -1176,6 +1217,14 @@ camPolar.current = preserved.camPolar;
         if (playerGroupRef.current) {
           playerGroupRef.current.position.copy(pos.current);
           playerGroupRef.current.rotation.y = facingAngle.current;
+          animateBody(playerGroupRef.current, localAnim, dt);
+          const sun = lightsRef.current?.dir;
+          if (sun?.castShadow) { // camera de umbre urmareste jucatorul: rezolutie buna cu harta mica
+            const off = sun.userData.offset as THREE.Vector3;
+            sun.position.copy(pos.current).add(off);
+            sun.target.position.copy(pos.current);
+            sun.target.updateMatrixWorld();
+          }
           playerGroupRef.current.visible = !freeCam && !firstPerson.current;
         }
 
@@ -1252,6 +1301,8 @@ camPolar.current = preserved.camPolar;
     const inst = instanceRef.current;
     if (inst) api(`/games/${id}/instance/leave`, { method: "POST", body: JSON.stringify({ instance_id: inst.instance_id }) }).catch(() => {});
     if (testMode) { router.back(); return; } // playtest: inapoi in Studio, nu pe pagina jocului
+    // pornit cu Play din Studio: inapoi in editor
+    if (from === "studio" && router.canGoBack()) { router.back(); return; }
     router.replace({ pathname: "/game/[id]", params: { id } } as any);
   }
 

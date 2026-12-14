@@ -213,7 +213,8 @@ class CodeDriftNeedsPolicyReview(unittest.TestCase):
                 r"delete_many|count_documents|aggregate|create_index|find_one_and_update|replace_one|distinct|bulk_write|"
                 r"find_one_and_delete)\b", s)}
             found |= set(re.findall(r"\bdb\[\s*[\"']([a-z_][a-z0-9_]*)[\"']\s*\]", s))
-            found |= set(re.findall(r"^(?:C_[A-Z_]+|[A-Z_]*COLLECTION|JOURNAL)\s*=\s*[\"']([a-z_]+)[\"']", s, re.M))
+            if f.name != "content_policy.py":   # acolo C_* sunt categorii de continut, nu colectii
+                found |= set(re.findall(r"^(?:C_[A-Z_]+|[A-Z_]*COLLECTION|JOURNAL)\s*=\s*[\"']([a-z_]+)[\"']", s, re.M))
         new = found - set(INV["collections"])
         self.assertFalse(new, f"colectii noi nedeclarate: {sorted(new)}" + self.MSG)
 

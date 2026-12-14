@@ -104,7 +104,7 @@ export default function VersionHistory({ visible, gameId, onClose, hasUnsaved, o
         {err ? <Text testID="versions-error" style={st.err}>{err}</Text> : null}
         {ok ? <Text testID="versions-ok" style={st.ok}>{ok}</Text> : null}
         {loading ? <View style={st.center}><ActivityIndicator color={colors.brand} /></View> : (
-          <ScrollView contentContainerStyle={{ padding: spacing.md, gap: spacing.sm }}>
+          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: spacing.md, gap: spacing.sm }}>
             {versions.length === 0 ? <Text style={st.empty}>Încă nu există versiuni.</Text> : null}
             {versions.map(v => (
               <View key={v.version_id} style={st.card} testID={`version-${v.version_id}`}>

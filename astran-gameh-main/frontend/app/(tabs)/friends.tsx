@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { View, Text, StyleSheet, FlatList, Pressable, TextInput, ActivityIndicator } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useI18n } from "@/src/i18n";
 import { api } from "@/src/api/client";
@@ -41,7 +41,12 @@ export default function FriendsScreen() {
     setLoading(false);
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  // Actualizare la revenirea pe tab si la 10s cat timp ecranul e vizibil.
+  useFocusEffect(useCallback(() => {
+    load();
+    const id = setInterval(load, 10000);
+    return () => clearInterval(id);
+  }, [load]));
 
   const loadBlocked = useCallback(async () => {
     setBlockedLoading(true);
@@ -84,13 +89,14 @@ export default function FriendsScreen() {
 
   useEffect(() => {
     if (tab !== "search" || q.length < 2) { setResults([]); return; }
+    let stale = false; // un raspuns vechi nu suprascrie cautarea noua
     const to = setTimeout(async () => {
       try {
         const res = await api(`/users/search?q=${encodeURIComponent(q)}`);
-        setResults(res.users || []);
+        if (!stale) setResults(res.users || []);
       } catch {}
     }, 300);
-    return () => clearTimeout(to);
+    return () => { stale = true; clearTimeout(to); };
   }, [q, tab]);
 
   async function act(path: string, target_user_id: string) {
@@ -172,7 +178,7 @@ export default function FriendsScreen() {
       {(tab === "blocked" ? blockedLoading : loading) ? (
         <ActivityIndicator style={{ marginTop: 20 }} color={colors.brand} testID={tab === "blocked" ? "blocked-loading" : undefined} />
       ) : (
-        <FlatList
+        <FlatList keyboardShouldPersistTaps="handled"
           data={tab === "friends" ? friends : tab === "requests" ? incoming : tab === "blocked" ? blocked : results}
           keyExtractor={(u) => u.user_id}
           contentContainerStyle={{ paddingHorizontal: spacing.lg, paddingBottom: 40 }}

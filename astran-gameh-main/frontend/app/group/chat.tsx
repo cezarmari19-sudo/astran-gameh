@@ -39,6 +39,7 @@ export default function GroupChat() {
       await load();
       setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 100);
     } catch (e: any) {
+      setText(cur => cur || body); // mesajul netrimis revine in camp, nu se pierde
       setErr(e.message);
     }
   }
@@ -51,7 +52,7 @@ export default function GroupChat() {
         <View style={{ width: 26 }} />
       </View>
 
-      <FlatList
+      <FlatList keyboardShouldPersistTaps="handled"
         ref={listRef}
         data={messages}
         keyExtractor={m => m.message_id}
@@ -73,7 +74,7 @@ export default function GroupChat() {
 
       {err ? <Text style={styles.err}>{err}</Text> : null}
 
-      <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined}>
+      <KeyboardAvoidingView behavior="padding">
         <View style={styles.inputRow}>
           <TextInput
             value={text}
