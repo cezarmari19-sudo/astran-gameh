@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Text, View } from "react-native";
+import { Image, Text, View } from "react-native";
 import { useLocalSearchParams } from "expo-router";
 import { useAuth } from "@/src/context/AuthContext";
 import { useI18n } from "@/src/i18n";
@@ -59,7 +59,8 @@ export default function AdminReport() {
         <KV k={ms(lang, "rep_id")} v={r.report_id} />
         <KV k={ms(lang, "rep_received_at")} v={fmt(r.created_at)} />
         <KV k={ms(lang, "rep_reported_content")} v={`${label(lang, "type_", r.target_type)} · ${r.target_id}`} />
-        {r.reason ? <KV k={ms(lang, "rep_reason")} v={r.reason} /> : null}
+        {r.reason ? <KV k={ms(lang, "rep_reason")} v={r.reason_code ? label(lang, "reason_", r.reason_code) : r.reason} /> : null}
+        {r.target_ref?.owner_id ? <KV k={ms(lang, "adm_owner")} v={`${r.target_ref.owner_username ?? ""} ${r.target_ref.owner_id}`.trim()} /> : null}
         {r.details ? <KV k={ms(lang, "rep_details")} v={r.details} /> : null}
         <KV k={ms(lang, "adm_assigned")} v={r.assigned_to || "—"} />
       </Card>
@@ -86,6 +87,12 @@ export default function AdminReport() {
         {Object.entries(d.evidence || {}).map(([k, v]) => <KV key={k} k={k} v={typeof v === "string" ? v : JSON.stringify(v)} />)}
         {d.evidence_sha256 ? <Body dim>sha256 {String(d.evidence_sha256).slice(0, 16)}…</Body> : null}
       </Card>
+      {d.attachments?.length ? (
+        <Card>
+          <H>{ms(lang, "adm_attachments")}</H>
+          {d.attachments.map((a: any) => <Image key={a.attachment_id} source={{ uri: a.data_uri }} resizeMode="contain" style={{ width: "100%", height: 260, marginBottom: 8 }} />)}
+        </Card>
+      ) : null}
       <Card><H>{ms(lang, "adm_reporter")}</H>{card(d.reporter)}</Card>
       <Card><H>{ms(lang, "adm_reported")}</H>{card(d.reported_user)}<Body dim>{ms(lang, "adm_reports_against")}: {d.reports_against_user}</Body></Card>
 
@@ -112,7 +119,7 @@ export default function AdminReport() {
         <>
           <H>{ms(lang, "adm_decide")}</H>
           <Card>
-            <Chips value={action} onChange={setAction} options={ACTIONS.map(a => ({ value: a, label: ms(lang, ("act_" + a) as any) }))} />
+            <Chips value={action} onChange={setAction} options={ACTIONS.filter(a => r.target_type !== "user" || !["remove_content_illegal", "remove_content_policy", "restrict_content"].includes(a)).map(a => ({ value: a, label: ms(lang, ("act_" + a) as any) }))} />
             {action === "suspend_account_permanent" ? <Body dim>{ms(lang, "adm_admin_only")}</Body> : null}
             <Input testID="decision-reasoning" label={ms(lang, "adm_reasoning")} value={reasoning} onChangeText={setReasoning} multiline maxLength={4000} />
             {needLegal ? <Input testID="decision-legal" label={ms(lang, "dec_legal_ground")} value={legal} onChangeText={setLegal} maxLength={500} /> : null}

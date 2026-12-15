@@ -280,6 +280,7 @@ from astran_sandbox import friend_service as FRIENDS   # cerere/acceptare/liste 
 from astran_sandbox import age_audit as age_audit      # jurnal de audit adauga-doar, inlantuit
 from astran_sandbox import parental_consent as parental_consent
 from astran_sandbox.age_routes import make_age_router
+from astran_sandbox import report_intake as RI
 from astran_sandbox import moderation_service as MOD    # DSA: moderare, Art. 16/17/20 (vezi moderation_service.py)
 from astran_sandbox.moderation_routes import make_moderation_router, make_contact_router
 from astran_sandbox.dsa_routes import make_dsa_router     # DSA Art. 9/10/15/16/24(5): notificari publice, ordine, transparenta, TDB
@@ -573,11 +574,12 @@ REPORT_DETAILS_MAX = 2000
 
 
 class ReportBody(BaseModel):
-    target_type: Literal["user", "game", "message", "plugin"]
+    target_type: Literal["user", "game", "message", "plugin", "group", "shop_item"]
     target_id: str = Field(min_length=1, max_length=128)
     reason: str = Field(min_length=1, max_length=REPORT_REASON_MAX)
     details: Optional[str] = Field(default=None, max_length=REPORT_DETAILS_MAX)
     category: Optional[Literal[tuple(MOD.CATEGORIES)]] = None   # DSA: optional; vechii clienti nu il trimit
+    attachments: Optional[list[str]] = Field(default=None, max_length=3)
 
 
 class JoinInstanceBody(BaseModel):
@@ -750,6 +752,7 @@ async def startup():
     await db.email_verifications.create_index("expires_at", expireAfterSeconds=0)
     app.state.google_voided_task = asyncio.create_task(_google_voided_loop())
     await db.reports.create_index("report_id", unique=True)
+    await RI.ensure_indexes(db)
     await MOD.ensure_indexes(db)   # DSA: colectii de moderare (aditiv, nu schimba datele existente)
     try:
         _applied = await COMPLIANCE_MIG.migrate_up(db)   # indexuri/colectii pentru incidente, corectii de date si comercianti (idempotent)
@@ -1910,7 +1913,7 @@ async def create_game(body: GameCreateBody, current=Depends(get_current_user)):
     # GROUPS: asociere DOAR prin tokenul privat, validat aici - niciodata prin group_id public.
     group_id = None
     if body.group_token:
-        grp = await db.groups.find_one({"token": body.group_token}, {"_id": 0, "group_id": 1})
+        grp = await db.groups.find_one({"token": body.group_token, "moderation_state": {"$exists": False}}, {"_id": 0, "group_id": 1})
         if not grp:
             raise HTTPException(status_code=400, detail="Invalid Group token")
         group_id = grp["group_id"]
@@ -2067,7 +2070,7 @@ async def update_game(game_id: str, body: GameUpdateBody, current=Depends(get_cu
         if body.group_token == "":
             updates["group_id"] = None
         else:
-            grp = await db.groups.find_one({"token": body.group_token}, {"_id": 0, "group_id": 1})
+            grp = await db.groups.find_one({"token": body.group_token, "moderation_state": {"$exists": False}}, {"_id": 0, "group_id": 1})
             if not grp:
                 raise HTTPException(status_code=400, detail="Invalid Group token")
             updates["group_id"] = grp["group_id"]
@@ -3586,8 +3589,8 @@ async def _google_voided_loop() -> None:
 
 async def _report_target_exists(body: ReportBody, current: dict) -> bool:
     tid = body.target_id
-    if body.target_type == "user":
-        return tid != current["user_id"] and await db.users.find_one({"user_id": tid}, {"_id": 1}) is not None
+    if body.target_type in RI.REASONS:
+        return await RI.target_exists(db, body.target_type, tid, current)
     if body.target_type == "game":
         return await db.games.find_one({"game_id": tid, "deleted": {"$ne": True}}, {"_id": 1}) is not None
     if body.target_type == "plugin":
@@ -3614,26 +3617,14 @@ async def create_report(body: ReportBody, current=Depends(get_current_user)):
     wait = _report_limiter.hit(current["user_id"])
     if wait is not None:
         raise _too_many(wait)
-    reason = body.reason.strip()
-    if not reason:
-        raise HTTPException(status_code=400, detail="Reason is required")
     if not await _report_target_exists(body, current):
         raise HTTPException(status_code=404, detail="Report target not found")
-    rid = new_id("rep_")
-    doc = {
-        "report_id": rid,
-        "reporter_id": current["user_id"],
-        "target_type": body.target_type,
-        "target_id": body.target_id,
-        "reason": reason,
-        "details": (body.details or "").strip() or None,
-        "status": "open",
-        "created_at": now_utc(),
-    }
     # DSA: raport obisnuit (incalcare a regulilor) - NU e notificare Art. 16 (aceea are ruta /moderation/notices).
-    # Raspunsul pastreaza `report_id` (compatibil) si adauga confirmarea de primire.
-    receipt = await MOD.register_report(db, doc, kind=MOD.KIND_RULE, category=body.category)
-    return {"report_id": rid, "receipt": receipt}
+    try:
+        return await RI.submit_report(db, current, target_type=body.target_type, target_id=body.target_id, reason=body.reason,
+                                      details=body.details, category=body.category, attachments=body.attachments)
+    except MOD.ModerationError as e:
+        raise HTTPException(status_code=e.status, detail={"code": e.code, "message": e.message})
 
 
 async def _moderation_target_exists(target_type: str, target_id: str, current: dict) -> bool:

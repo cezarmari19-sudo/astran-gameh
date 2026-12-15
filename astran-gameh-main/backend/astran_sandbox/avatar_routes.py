@@ -132,6 +132,8 @@ async def public_appearance(db, user_id: str) -> dict:
         bought = await db.clothes_purchases.find({"user_id": user_id, "item_id": {"$in": ids}, "pending": {"$ne": True}}).to_list(len(ids))
         owned = {p["item_id"] for p in bought}
         for d in await db.clothes_items.find({"item_id": {"$in": ids}}, {"_id": 0}).to_list(len(ids)):
+            if d.get("moderation_state") == "removed":
+                continue
             free = d.get("price") == 0 and d.get("is_public")
             parts = (d.get("model") or {}).get("parts")
             if not (free or d.get("owner_id") == user_id or d["item_id"] in owned):
@@ -175,7 +177,7 @@ def make_avatar_router(get_current_user, db, on_change=None) -> APIRouter:
             },
             {"_id": 0},
         )
-        return await cursor.to_list(1000)
+        return [d for d in await cursor.to_list(1000) if d.get("moderation_state") != "removed"]
 
     def _inventory_item(doc: dict) -> dict:
         return {
@@ -201,7 +203,7 @@ def make_avatar_router(get_current_user, db, on_change=None) -> APIRouter:
     async def get_texture(item_id: str, current=Depends(get_current_user)):
         """Textura unei haine: detinuta de cel care cere sau purtata de cineva."""
         doc = await db.clothes_items.find_one({"item_id": item_id, "render_kind": "texture"}, {"_id": 0})
-        if doc and doc.get("texture_url"):
+        if doc and doc.get("texture_url") and doc.get("moderation_state") != "removed":
             worn = await db.user_avatars.find_one({"$or": [{"equipped.shirt": item_id}, {"equipped.pants": item_id}]})
             if worn or any(d["item_id"] == item_id for d in await owned_clothes_items(current["user_id"])):
                 return {"texture_url": doc["texture_url"]}
@@ -228,6 +230,8 @@ def make_avatar_router(get_current_user, db, on_change=None) -> APIRouter:
         if item_ids:
             docs = await db.clothes_items.find({"item_id": {"$in": item_ids}}, {"_id": 0}).to_list(len(item_ids))
             for d in docs:
+                if d.get("moderation_state") == "removed":
+                    continue
                 if d.get("render_kind") == "texture" and d.get("texture_url"):
                     content_by_item[d["item_id"]] = {"item_id": d["item_id"], "name": d["name"], "render_kind": "texture", "texture_url": d["texture_url"]}
                 else:

@@ -29,7 +29,7 @@ class _Strict(BaseModel):
 
 
 class NoticeBody(_Strict):
-    target_type: Literal["user", "game", "message", "plugin"]
+    target_type: Literal["user", "game", "message", "plugin", "group", "shop_item"]
     target_id: str = Field(min_length=1, max_length=128)
     category: Literal[tuple(MS.CATEGORIES)] = "illegal_content"   # type: ignore[valid-type]
     explanation: str = Field(min_length=1, max_length=MS.MAX_TEXT)
@@ -200,14 +200,15 @@ def make_moderation_router(get_current_user, db, *, target_exists: Callable[[str
     # ------------------------------------------------------------------ personal autorizat
     @router.get("/admin/reports")
     async def admin_reports(_s: dict = Depends(staff), status: Optional[str] = None, category: Optional[str] = None,
-                            target_type: Optional[Literal["user", "game", "message", "plugin"]] = None,
+                            target_type: Optional[Literal["user", "game", "message", "plugin", "group", "shop_item"]] = None,
                             kind: Optional[Literal["rule_violation", "illegal_content_notice", "own_initiative", "authority_order"]] = None,
                             assigned_to: Optional[str] = Query(default=None, max_length=64),
+                            reason_code: Optional[str] = Query(default=None, max_length=40),
                             date_from: Optional[datetime] = None, date_to: Optional[datetime] = None,
                             q: Optional[str] = Query(default=None, max_length=100),
                             page: int = Query(default=1, ge=1, le=10000), page_size: int = Query(default=25, ge=1, le=100)):
         return await run(MS.list_reports(db, page=page, page_size=page_size, status=status, category=category, target_type=target_type,
-                                         kind=kind, assigned_to=assigned_to, date_from=date_from, date_to=date_to, q=q))
+                                         kind=kind, assigned_to=assigned_to, reason_code=reason_code, date_from=date_from, date_to=date_to, q=q))
 
     @router.get("/admin/reports/{report_id}")
     async def admin_report(report_id: str, _s: dict = Depends(staff)):

@@ -40,7 +40,7 @@ verificat pe server; clientul nu poate trimite categoria) deschide grupurile 16+
 
 ## Moderarea mesajelor 16+ (injuraturi libere, amenintari reale blocate) - `chat_moderation.py`, `threat_detector.py`
 Aplicata EXCLUSIV pe server, in toate suprafetele sociale: chat din joc (WS), DM (HTTP), chat de grup, nume/descriere de grup si
-`anim` (text liber din `state`). Clientul nu trimite si nu poate alege nicio treapta/varianta.
+`anim` (din `state`: acum doar ID-uri dintr-un allowlist fix, deci fara text de moderat - vezi `anim_policy.py`). Clientul nu trimite si nu poate alege nicio treapta/varianta.
 - **Injuraturi**: pentru treptele 16+ (`16_17`, `16_plus_declared`, `adult_18`) regulile cu `category: profanity` din
   `config/chat_filter_rules.json` NU se aplica (se livreaza varianta "relaxata", stocata ca `relaxed` langa `safe`). `hate`/`self_harm`/`abuse`
   raman active. Sub 16: comportamentul vechi; mesajele unui copil sub 16 raman filtrate si pentru spectatorii 16+.

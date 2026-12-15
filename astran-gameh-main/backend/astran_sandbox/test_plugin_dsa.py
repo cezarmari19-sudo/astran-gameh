@@ -225,9 +225,9 @@ class StaticWiring(unittest.TestCase):
         return self.routes[i: j if j > 0 else len(self.routes)]
 
     def test_plugin_is_an_accepted_target_everywhere_a_report_or_notice_enters(self):
-        self.assertIn('target_type: Literal["user", "game", "message", "plugin"]', self.server)          # POST /reports
-        self.assertIn('class NoticeBody(_Strict):\n    target_type: Literal["user", "game", "message", "plugin"]', self.mod_routes)
-        self.assertIn('class OwnInitiativeBody(_Strict):\n    target_type: Literal["user", "game", "message", "plugin"]', self.dsa_routes)
+        self.assertIn('target_type: Literal["user", "game", "message", "plugin", "group", "shop_item"]', self.server)          # POST /reports
+        self.assertIn('class NoticeBody(_Strict):\n    target_type: Literal["user", "game", "message", "plugin", "group", "shop_item"]', self.mod_routes)
+        self.assertIn('class OwnInitiativeBody(_Strict):\n    target_type: Literal["user", "game", "message", "plugin", "group", "shop_item"]', self.dsa_routes)
 
     def test_only_published_plugins_of_others_can_be_reported(self):
         i = self.server.index('if body.target_type == "plugin":')

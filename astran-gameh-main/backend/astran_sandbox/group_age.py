@@ -146,6 +146,8 @@ async def add_member(db, group_id: str, user_id: str, *, role: str = "member") -
     group = await db.groups.find_one({"group_id": group_id}, {"_id": 0})
     if not group:
         raise GroupAccessError(404, "group_not_found", "Group not found")
+    if group.get("moderation_state"):
+        raise GroupAccessError(403, "group_moderated", "This group is unavailable after a moderation decision")
     cat = await user_tier(db, user_id)
     check_group_access(group, cat, user_id=user_id, event="join_denied",
                        member_tiers=await active_member_tiers(db, group_id, exclude=user_id))

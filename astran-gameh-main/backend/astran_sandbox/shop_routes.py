@@ -333,6 +333,8 @@ def make_shop_router(get_current_user, db) -> APIRouter:
         # owns() INAINTE de visible(): cine a platit pastreaza accesul la continut si dupa ce autorul
         # face itemul privat (inainte primea 403 si pierdea ce cumparase).
         is_owned = await owns(current["user_id"], it)
+        if it.get("moderation_state") == "removed" and it["owner_id"] != current["user_id"]:
+            raise HTTPException(status_code=404, detail="Item not found")
         if it.get("delisted") and not (is_owned and it["owner_id"] != current["user_id"]):
             raise HTTPException(status_code=404, detail="Item not found")   # retras: doar cumparatorii il mai vad
         if not is_owned and not visible(it, current):
@@ -350,6 +352,8 @@ def make_shop_router(get_current_user, db) -> APIRouter:
         it = await get_item(item_id)
         if it["owner_id"] != current["user_id"] and not current.get("is_platform_admin"):
             raise HTTPException(status_code=403, detail="Not the owner")
+        if it.get("moderation_state"):
+            raise HTTPException(status_code=403, detail={"code": "item_moderated", "message": "This item was moderated"})
         if it.get("delisted"):
             raise HTTPException(status_code=404, detail="Item not found")   # sters de autor (cumparatorii il pastreaza)
 
@@ -392,6 +396,8 @@ def make_shop_router(get_current_user, db) -> APIRouter:
     @router.delete("/items/{item_id}")
     async def delete_item(item_id: str, current=Depends(get_current_user)):
         it = await get_item(item_id)
+        if it.get("moderation_state"):
+            raise HTTPException(status_code=403, detail={"code": "item_moderated", "message": "This item was moderated"})
         if it["owner_id"] != current["user_id"] and not current.get("is_platform_admin"):
             raise HTTPException(status_code=403, detail="Not the owner")
         # RUG-PULL: stergerea definitiva a unui item deja vandut ii lasa pe cumparatori fara ce au platit
@@ -410,6 +416,8 @@ def make_shop_router(get_current_user, db) -> APIRouter:
     async def buy_item(item_id: str, current=Depends(get_current_user), body: Optional[BuyItemBody] = None):
         await ensure_indexes()
         it = await get_item(item_id)
+        if it.get("moderation_state"):
+            raise HTTPException(status_code=404, detail="Item not found")
         if it["owner_id"] == current["user_id"]:
             raise HTTPException(status_code=400, detail="You already own this item")
         # Cine a PLATIT deja pastreaza accesul chiar daca autorul a facut itemul privat intre timp
@@ -513,7 +521,7 @@ def make_shop_router(get_current_user, db) -> APIRouter:
             return {"items": []}
         docs = await db.shop_items.find({"item_id": {"$in": item_ids}}, {"_id": 0}).to_list(200)
         idx = {d["item_id"]: d for d in docs}
-        return {"items": [_public_item(idx[i], True) for i in item_ids if i in idx]}
+        return {"items": [_public_item(idx[i], True) for i in item_ids if i in idx and idx[i].get("moderation_state") != "removed"]}
 
     # Un singur router de intors catre server.py: Magazinul + Studio 3D
     outer = APIRouter()

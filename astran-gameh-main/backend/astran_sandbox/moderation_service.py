@@ -318,6 +318,9 @@ async def resolve_reported_user(db, target_type: str, target_id: str) -> Optiona
     if target_type == "plugin":                          # autorul plugin-ului publicat
         p = await db.plugin_listings.find_one({"listing_id": target_id}, {"_id": 0, "owner_id": 1})
         return (p or {}).get("owner_id")
+    if target_type in ("group", "shop_item"):
+        from . import report_intake as RI
+        return await RI.owner_of(db, target_type, target_id)
     m = await db.dm_messages.find_one({"message_id": target_id}, {"_id": 0, "sender_id": 1})
     if m:
         return m.get("sender_id")
@@ -329,6 +332,9 @@ async def capture_evidence(db, target_type: str, target_id: str) -> dict:
     """Instantaneu al continutului raportat (doar campuri din lista alba; niciodata parole/emailuri)."""
     snap: dict = {}
     src = None
+    if target_type in ("group", "shop_item"):
+        from . import report_intake as RI
+        return await RI.snapshot(db, target_type, target_id)
     if target_type == "game":
         src = await db.games.find_one({"game_id": target_id}, {"_id": 0})
     elif target_type == "user":
@@ -413,6 +419,9 @@ async def register_report(db, doc: dict, *, kind: str = KIND_RULE, category: Opt
     doc.update({"report_kind": kind, "category": category, "status": STATUS_PENDING,
                 "reported_user_id": await resolve_reported_user(db, doc["target_type"], doc["target_id"]),
                 "assigned_to": None, "reviewed_at": None, "receipt_sent_at": now_utc()})
+    from . import report_intake as RI
+    if doc["target_type"] in RI.REASONS:
+        doc["target_ref"] = RI.target_ref(doc["target_type"], doc["target_id"], ev)
     await db.reports.insert_one(doc)
     try:
         await db.report_evidence.insert_one({"report_id": doc["report_id"], "captured_at": now_utc(), "content": ev,
@@ -468,7 +477,7 @@ async def my_report(db, user_id: str, report_id: str) -> dict:
 
 
 # ------------------------------------------------------------------------------------------------ dashboard admin
-def _admin_filter(*, status=None, category=None, target_type=None, kind=None, assigned_to=None, date_from=None, date_to=None,
+def _admin_filter(*, reason_code=None, status=None, category=None, target_type=None, kind=None, assigned_to=None, date_from=None, date_to=None,
                   q=None) -> dict:
     flt: dict = {}
     if status:
@@ -477,6 +486,8 @@ def _admin_filter(*, status=None, category=None, target_type=None, kind=None, as
         flt["status"] = {"$in": [STATUS_PENDING, LEGACY_OPEN]} if status == STATUS_PENDING else status
     if category:
         flt["category"] = category
+    if reason_code:
+        flt["reason_code"] = reason_code
     if target_type:
         flt["target_type"] = target_type
     if kind:
@@ -504,6 +515,8 @@ async def list_reports(db, *, page: int = 1, page_size: int = 25, **filters) -> 
     rows = await db.reports.find(flt, {"_id": 0}).sort("created_at", -1).limit(page * page_size).to_list(page * page_size)
     rows = rows[(page - 1) * page_size:]
     items = [{"report_id": r["report_id"], "kind": r.get("report_kind") or KIND_RULE, "category": r.get("category") or "other",
+              "reason_code": r.get("reason_code"), "target_ref": r.get("target_ref"),
+              "attachment_count": r.get("attachment_count", 0),
               "target_type": r["target_type"], "target_id": r["target_id"], "reason": r.get("reason"),
               "status": norm_status(r.get("status")), "assigned_to": r.get("assigned_to"),
               "reporter_id": r.get("reporter_id"), "reported_user_id": r.get("reported_user_id"),
@@ -532,10 +545,11 @@ async def report_detail(db, report_id: str) -> dict:
     prior = await db.reports.count_documents({"reported_user_id": r.get("reported_user_id")}) if r.get("reported_user_id") else 0
     r["status"] = norm_status(r.get("status"))
     r.setdefault("report_kind", KIND_RULE)
+    files = await db.report_attachments.find({"report_id": report_id}, {"_id": 0, "uploader_id": 0}).to_list(5)
     return {"report": r, "evidence": (ev or {}).get("content") or r.get("context") or {},
             "evidence_sha256": (ev or {}).get("sha256"), "reporter": await _user_card(db, r.get("reporter_id")),
             "reported_user": await _user_card(db, r.get("reported_user_id")), "reports_against_user": prior,
-            "decisions": decisions, "internal_notes": notes, "history": await audit_history(db, report_id=report_id)}
+            "attachments": files, "decisions": decisions, "internal_notes": notes, "history": await audit_history(db, report_id=report_id)}
 
 
 async def assign_report(db, actor: dict, report_id: str, assignee_id: str) -> dict:
@@ -649,6 +663,9 @@ async def _apply_effect(db, action: str, report: dict, decision: dict, params: d
             await db.user_plugins.update_many({"origin_listing_id": tid}, {"$set": {
                 "moderation_disabled": True, "moderation_decision_id": decision["decision_id"]}})
             eff["collection"] = "plugin_listings"
+        elif tt in ("group", "shop_item"):
+            from . import report_intake as RI
+            eff.update(await RI.apply_content_action(db, action == ACTION_RESTRICT_CONTENT, tt, tid, decision["decision_id"]))
         else:
             raise ModerationError(422, "content_action_not_applicable", "use an account-level action for user reports")
         return eff
@@ -674,7 +691,10 @@ async def _revert_effect(db, decision: dict) -> None:
     eff, uid = decision.get("effect") or {}, decision.get("affected_user_id")
     t = eff.get("type")
     if t in CONTENT_ACTIONS:
-        if eff.get("collection") == "games":
+        if eff.get("collection") in ("groups", "shop_items", "clothes_items"):
+            from . import report_intake as RI
+            await RI.revert_content_action(db, eff, decision["target_id"], decision["decision_id"])
+        elif eff.get("collection") == "games":
             prev = eff.get("previous") or {}
             await db.games.update_one({"game_id": decision["target_id"], "moderation_decision_id": decision["decision_id"]}, {
                 "$set": {"is_public": bool(prev.get("is_public")), "status": prev.get("status") or "active"},
@@ -751,6 +771,8 @@ async def decide(db, actor: dict, report_id: str, body: dict) -> dict:
         raise ModerationError(404, "not_found")
     if norm_status(r.get("status")) in (STATUS_RESOLVED, STATUS_REJECTED):
         raise ModerationError(409, "report_closed")
+    if r.get("reported_user_id") == actor["user_id"]:
+        raise ModerationError(403, "target_protected", "you cannot decide a report about yourself")
 
     kind = r.get("report_kind") or KIND_RULE
     uid = r.get("reported_user_id")
@@ -1169,7 +1191,7 @@ async def open_own_initiative_case(db, actor: dict, *, target_type: str, target_
     aceeasi expunere de motive, notificare, audit si drept de plangere ca orice alta decizie. Nu clasifica nimic ca ilegal."""
     if not role_of(actor):
         raise ModerationError(403, "forbidden")
-    if target_type not in ("user", "game", "message", "plugin"):
+    if target_type not in ("user", "game", "message", "plugin", "group", "shop_item"):
         raise ModerationError(422, "target_invalid")
     summary = clean_text(summary, field="summary", min_len=10, max_len=MAX_TEXT)
     if category not in CATEGORIES:
@@ -1217,7 +1239,7 @@ async def list_contact_messages(db, limit: int = 100) -> list[dict]:
 # ------------------------------------------------------------------------------------------------ referinte de continut (URL / ID / cont)
 _ID = r"[A-Za-z0-9_-]{1,64}"
 _REF_PATTERNS = (
-    (re.compile(rf"^astran://(game|user|message|plugin)/({_ID})/?$"), None),
+    (re.compile(rf"^astran://(game|user|message|plugin|group|shop_item)/({_ID})/?$"), None),
     (re.compile(rf"^https://[A-Za-z0-9.-]{{3,253}}(?::\d{{2,5}})?/(?:game|games|play)/({_ID})/?(?:[?#].*)?$"), "game"),
     (re.compile(rf"^https://[A-Za-z0-9.-]{{3,253}}(?::\d{{2,5}})?/(?:user|users|profile)/({_ID})/?(?:[?#].*)?$"), "user"),
     (re.compile(rf"^https://[A-Za-z0-9.-]{{3,253}}(?::\d{{2,5}})?/(?:message|messages)/({_ID})/?(?:[?#].*)?$"), "message"),

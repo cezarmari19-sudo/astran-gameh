@@ -144,6 +144,13 @@ class LoginLink(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r["user"]["user_id"], "bob")
         self.assertNotIn("alice", [s["user_id"] for s in await self.sessions()])
 
+    async def test_attacker_link_against_victim_pending_login(self):
+        victim, attacker = await self.start(), await self.start()
+        # victima deschide linkul atacatorului: state-ul atacatorului + verifier-ul victimei
+        await self.denied("sid-bob", {"login_state": attacker["login_state"], "verifier": victim["verifier"]})
+        self.assertEqual(await self.sessions(), [])
+        self.assertEqual((await self.finish("sid-alice", victim))["user"]["user_id"], "alice")
+
     async def test_secrets_stored_only_hashed(self):
         a = await self.start()
         dump = str(await self.db.login_attempts.find({}).to_list(None))

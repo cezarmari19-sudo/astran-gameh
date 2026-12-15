@@ -8,11 +8,16 @@ import { api } from "@/src/api/client";
 import { useAuth } from "@/src/context/AuthContext";
 import { colors, radius, spacing } from "@/src/theme";
 import { PrimaryButton, SecondaryButton } from "@/src/components/ui";
+import ReportSheet from "@/src/components/ReportSheet";
+import { useI18n } from "@/src/i18n";
+import { ms } from "@/src/i18n/modStrings";
 
 export default function GroupPage() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const { user } = useAuth();
+  const { lang } = useI18n();
+  const [reporting, setReporting] = useState(false);
   const [group, setGroup] = useState<any>(null);
   const [members, setMembers] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -111,7 +116,11 @@ export default function GroupPage() {
               <View style={{ flex: 1 }}><PrimaryButton label="Chat" icon="forum-outline" onPress={() => router.push({ pathname: "/group/chat", params: { id: group.group_id } })} /></View>
             ) : null}
           </View>
+          {!isOwner ? (
+            <View style={{ width: "100%", marginTop: 10 }}><SecondaryButton label={ms(lang, "report_group")} icon="flag-outline" onPress={() => setReporting(true)} testID="group-report" /></View>
+          ) : null}
         </View>
+        {reporting ? <ReportSheet visible targetType="group" targetId={group.group_id} onClose={() => setReporting(false)} /> : null}
 
         <Text style={styles.sectionLabel}>MEMBERS</Text>
         {members.map(m => (

@@ -443,7 +443,7 @@ def make_sandbox_router(get_current_user, db) -> APIRouter:
             return []
         ids = list(dict.fromkeys(asset_ids))[:MAX_GAME_ASSETS]  # dedupe, pastrand ordinea
         items = await db.shop_items.find({"item_id": {"$in": ids}, "kind": "model"}, {"_id": 0}).to_list(MAX_GAME_ASSETS)
-        by_id = {it["item_id"]: it for it in items}
+        by_id = {it["item_id"]: it for it in items if it.get("moderation_state") != "removed"}
 
         purchased_ids: set[str] = set()
         to_check = [i for i in ids if i in by_id and by_id[i]["owner_id"] != user_id and by_id[i]["price"] > 0]

@@ -2,6 +2,8 @@
 // Tipuri + randare 3D a avatarului. Hainele/accesoriile din catalog sunt în avatarCatalog.ts.
 import * as THREE from "three";
 import { CATEGORIES, DEFAULT_LOOK, Look, resolveItem } from "./avatarCatalog";
+import type { AnimId } from "../play/animIds";
+import { normalizeAnim } from "../play/animIds";
 
 export const BODY_SHAPES: { key: string; label: string }[] = [
   { key: "standard", label: "Standard" },
@@ -126,9 +128,9 @@ export function layoutBody(m: BodyMeshes, body: AvatarBody) {
   }
 }
 
-export type Anim = "idle" | "walk" | "run" | "jump" | "fall" | "land";
+export type Anim = AnimId;
 // [picioare: amplitudine, brate: amplitudine, cadenta rad/s]
-const GAIT: Record<string, [number, number, number]> = { walk: [0.6, 0.5, 8], run: [1.0, 1.1, 12] };
+const GAIT: Record<"walk" | "run", [number, number, number]> = { walk: [0.6, 0.5, 8], run: [1.0, 1.1, 12] };
 
 export function pickAnim(grounded: boolean, vy: number, speed: number, sinceLanding: number): Anim {
   if (!grounded) return vy > 0 ? "jump" : "fall";
@@ -138,10 +140,13 @@ export function pickAnim(grounded: boolean, vy: number, speed: number, sinceLand
 }
 
 // Tranzitii netede catre poza starii curente. Pe modele fara rig (Player Character custom) nu face nimic.
-export function animateBody(root: THREE.Object3D, anim: string = "idle", dt: number = 1 / 60) {
+export function animateBody(root: THREE.Object3D, rawAnim: unknown = "idle", dt: number = 1 / 60) {
+  // `rawAnim` poate veni de la alt jucator (retea): se accepta DOAR un ID din allowlist; orice altceva => "idle".
+  // (Inainte, GAIT["constructor"] / GAIT["toString"] intorcea un obiect din prototip si strica faza animatiei cu NaN.)
+  const anim = normalizeAnim(rawAnim);
   const u = root.userData;
   u.t = (u.t ?? 0) + dt;
-  const gait = GAIT[anim];
+  const gait = anim === "walk" || anim === "run" ? GAIT[anim] : undefined;
   u.phase = (u.phase ?? 0) + (gait ? gait[2] * dt : 0);
   const s = Math.sin(u.phase), breathe = Math.sin(u.t * 2) * 0.04;
   let legL = 0, legR = 0, armL = breathe, armR = -breathe, armZ = 0.02;

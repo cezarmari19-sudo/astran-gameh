@@ -86,4 +86,7 @@ async def verify(db, user_id: str, email: str, code: str, now: datetime | None =
     ok = isinstance(code, str) and hmac.compare_digest(cur["code_hash"], hash_code(user_id, email, code.strip()))
     if not ok:
         raise VerificationError(400, "Incorrect code")
-    await coll.delete_one({"user_id": user_id})
+    # consum atomic: dintre cererile simultane cu acelasi cod, doar cea care sterge documentul reuseste
+    used = await coll.delete_one({"user_id": user_id, "code_hash": cur["code_hash"]})
+    if used.deleted_count != 1:
+        raise VerificationError(400, "No active verification code. Request a new one.")

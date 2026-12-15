@@ -27,8 +27,13 @@ Server -> client:
 CE E REAL AICI SI CE NU
 ============================================================================
 Functional, chiar acum: jucatorii conectati la ACEEASI instanta (instance_id) chiar se
-vad reciproc in timp real - pozitie, rotatie, si o eticheta de animatie simpla (de ex.
-"jump", seteaza-o din client cum vrei). Camera (room) traieste in memoria procesului.
+vad reciproc in timp real - pozitie, rotatie, si ID-ul animatiei curente (un ID dintr-o lista
+FIXA, vezi astran_sandbox/anim_policy.py: idle/walk/run/jump/fall/land). Camera (room) traieste in memoria procesului.
+
+ANIMATII (securitate): `anim` NU mai e text liber. Serverul accepta doar ID-uri din allowlist (potrivire exacta, tip
+`str`), respinge intreg evenimentul la orice alta valoare, limiteaza schimbarile de animatie / dimensiunea /
+frecventa mesajelor, logheaza evenimentele respinse si inchide (cod 4429) conexiunile cu abuz sustinut.
+Identitatea (user_id/username) vine DOAR din token/DB, niciodata din mesaj.
 
 LIMITARE REALA #1 - scalare orizontala: REZOLVATA, dar OPTIONAL (vezi RedisBridge mai jos).
 Daca variabila de mediu REDIS_URL e setata, fiecare proces de backend publica si asculta
@@ -79,6 +84,7 @@ def _chat_tier(user):
     return _age_policy.contact_tier(user)
 from astran_sandbox import age_guard as _age_guard
 from astran_sandbox import contact_policy as _cp
+from astran_sandbox import anim_policy as _anim
 import asyncio
 import json
 import logging
@@ -209,8 +215,9 @@ MAX_STATE_MSG_CHARS = 2000
 # (buclă fara throttle) nu poate innea restul camerei cu trafic.
 STATE_RATE_LIMIT_PER_SEC = 30
 
-SAFE_ANIMS = ("idle", "walk", "run", "jump", "fall", "land")  # nu sunt text liber
+SAFE_ANIMS = _anim.ANIM_IDS  # alias pastrat pentru compatibilitate; sursa unica de adevar: anim_policy.ANIMATIONS
 STATE_FIELDS = ("x", "y", "z", "ry", "anim")
+_remote_log_throttle = _anim.LogThrottle()  # loguri pentru stari respinse venite de la alte procese (Redis)
 
 
 @dataclass
@@ -226,7 +233,7 @@ class _RoomMember:
     is_adult: bool = False
     chat_limiter: Any = None
     # POLITICA ADULT<->MINOR: categoria exacta ("under_18" | "adult_18") din DB la conectare; None = necunoscuta
-    # (nu presupunem nimic). Decide cine primeste campul liber `anim` (singurul text liber din `state`).
+    # (nu presupunem nimic). `anim` nu mai e text liber, deci categoria nu mai decide livrarea animatiilor.
     age_category: Optional[str] = None
 
 
@@ -300,32 +307,31 @@ class RealtimeHub:
             if self.chat is not None:
                 await self.chat.relay_remote(r, payload)
             return
-        # `cat` = categoria expeditorului, pusa de procesul care a publicat; NU ajunge la clienti. Lipsa/invalida =>
-        # necunoscuta => nimeni nu primeste `anim`.
+        # `cat` (categoria expeditorului) e publicata inca de procesele curente doar pentru compatibilitate cu noduri
+        # mai vechi in timpul unui deploy gradual; NU ajunge la clienti si nu mai decide nimic.
         payload = dict(payload)
-        sender_cat = _cp.category_of(payload.pop("cat", None))
-        await _fan_out_state(list(r.members.values()), payload, sender_cat)
+        payload.pop("cat", None)
+        if payload.get("t") == "state":
+            # Nici starea venita de la alt proces nu e de incredere: se reconstruieste din campuri validate; un `anim`
+            # in afara allowlist-ului (ex. nod nevalidat/compromis/versiune veche) se elimina inainte de livrare.
+            clean, reasons = _anim.sanitize_relayed_state(payload)
+            for why in reasons:
+                _anim.note_reject(why)
+            if reasons and _remote_log_throttle.allow(time.monotonic()):
+                log.warning("remote state sanitized: reasons=%s instance_id=%s dropped_event=%s",
+                            ",".join(reasons), instance_id, clean is None)
+            if clean is None:
+                return
+            payload = clean
+        await _fan_out_state(list(r.members.values()), payload)
 
 
-def _split_by_category(members: list, sender_cat: Optional[str]) -> tuple[list, list]:
-    """(compatibili, restul): compatibil = ambele categorii cunoscute si permise de contact_policy."""
-    ok, other = [], []
-    for m in members:
-        (ok if _cp.chat_allowed(sender_cat, m.age_category) else other).append(m)
-    return ok, other
-
-
-async def _fan_out_state(members: list, payload: dict, sender_cat: Optional[str]) -> None:
-    """`state` contine `anim` = text liber (<=32 caractere): un canal de comunicare ocolit. Il livram doar
-    membrilor compatibili cu expeditorul (contact_policy); ceilalti primesc aceeasi stare FARA `anim`."""
-    if "anim" not in payload or payload["anim"] in SAFE_ANIMS:
-        await fan_out([m.ws for m in members], json.dumps(payload))
-        return
-    ok, other = _split_by_category(members, sender_cat)
-    if ok:
-        await fan_out([m.ws for m in ok], json.dumps(payload))
-    if other:
-        await fan_out([m.ws for m in other], json.dumps({k: v for k, v in payload.items() if k != "anim"}))
+async def _fan_out_state(members: list, payload: dict) -> None:
+    """Livreaza `payload` tuturor membrilor. `anim` e un ID din allowlist (validat la intrare); ca plasa de siguranta,
+    orice `anim` care NU e in allowlist se elimina aici, pentru TOTI destinatarii, indiferent de calea pe care a venit."""
+    if "anim" in payload and _anim.check_anim_id(payload["anim"]) is not None:
+        payload = {k: v for k, v in payload.items() if k != "anim"}
+    await fan_out([m.ws for m in members], json.dumps(payload))
 
 
 hub = RealtimeHub()
@@ -477,13 +483,12 @@ def make_realtime_router(resolve_user_from_token: Callable[[str], Awaitable[Opti
 
         async def broadcast(payload: dict, except_user_id: Optional[str] = None) -> None:
             # concurent + timeout per client (vezi ws_fanout): un client lent nu mai blocheaza camera
-            await _fan_out_state([o for o in list(room.members.values()) if o.user_id != except_user_id],
-                                 payload, member.age_category)
+            await _fan_out_state([o for o in list(room.members.values()) if o.user_id != except_user_id], payload)
             # si catre membrii ACELEIASI instante, dar conectati la ALTE procese (daca Redis
             # e configurat) - fara asta, doi jucatori din aceeasi instanta, pe procese diferite,
             # nu s-ar vedea deloc (vezi LIMITAREA REALA #1 din docstring-ul fisierului).
             if hub.redis is not None:
-                # `cat` e folosit doar de procesele-pereche ca sa aplice aceeasi politica pentru `anim`
+                # `cat`: doar compatibilitate cu noduri mai vechi (vezi relay_remote)
                 await hub.redis.publish(instance_id, {**payload, "cat": member.age_category})
 
         try:
@@ -491,32 +496,57 @@ def make_realtime_router(resolve_user_from_token: Callable[[str], Awaitable[Opti
             for m in room.members.values():
                 if m.user_id == user_id:
                     continue
-                st = dict(m.last_state)
-                if st.get("anim") not in SAFE_ANIMS and not _cp.chat_allowed(m.age_category, member.age_category):
-                    st.pop("anim", None)   # text liber (anim) doar intre aceeasi categorie de varsta
-                roster.append({"user_id": m.user_id, "username": m.username, "appearance": m.appearance, **st})
+                # last_state contine doar campuri validate (anim = ID din allowlist), vezi validate_state_event
+                roster.append({"user_id": m.user_id, "username": m.username, "appearance": m.appearance, **m.last_state})
             await websocket.send_text(json.dumps({"t": "roster", "players": roster}))
             await broadcast({"t": "join", "user_id": user_id, "username": username, "appearance": member.appearance}, except_user_id=user_id)
             await chat.on_join(room, member)
 
+            anim_limiter = _anim.AnimRateLimiter()
+            abuse = _anim.AbuseGuard()
+            log_throttle = _anim.LogThrottle()
+
+            def reject(reason: str, now: float, raw_len: int, sample: Any = None, *, counts: bool = True) -> bool:
+                """Un eveniment respins: contor + log LIMITAT (fara date brute necurate). True => abuz sustinut, se inchide."""
+                _anim.note_reject(reason)
+                if log_throttle.allow(now):
+                    log.warning(
+                        "multiplayer event rejected: reason=%s user_id=%s instance_id=%s game_id=%s len=%d sample=%s suppressed=%d",
+                        reason, user_id, instance_id, game_id, raw_len, _anim.safe_sample(sample), log_throttle.take_suppressed())
+                return abuse.record(now) if counts else False
+
+            close_code = None
             while True:
                 raw = await websocket.receive_text()
+                now = time.monotonic()
                 if len(raw) > MAX_STATE_MSG_CHARS:
                     if raw.startswith('{"t":"chat"'):  # un mesaj de chat urias: spunem de ce nu a fost trimis
                         await chat.error(member, "too_long")
+                    elif reject(_anim.R_OVERSIZE, now, len(raw), raw):
+                        close_code = _anim.ABUSE_CLOSE_CODE
+                        break
                     continue
 
-                now = time.monotonic()
                 member.msg_times = [t for t in member.msg_times if now - t < 1.0]
                 if len(member.msg_times) >= STATE_RATE_LIMIT_PER_SEC:
-                    continue  # ignoram mesajul (nu deconectam) - un burst scurt nu trebuie sa scoata jucatorul din joc
+                    # ignoram mesajul (un burst scurt nu scoate jucatorul din joc), dar un flood sustinut inchide conexiunea
+                    if reject(_anim.R_CONN_RATE, now, len(raw)):
+                        close_code = _anim.ABUSE_CLOSE_CODE
+                        break
+                    continue
                 member.msg_times.append(now)
 
                 try:
                     msg = json.loads(raw)
-                except (json.JSONDecodeError, TypeError):
+                except (ValueError, TypeError, RecursionError):  # JSONDecodeError e subclasa a ValueError
+                    if reject(_anim.R_BAD_JSON, now, len(raw), raw):
+                        close_code = _anim.ABUSE_CLOSE_CODE
+                        break
                     continue
                 if not isinstance(msg, dict):
+                    if reject(_anim.R_NOT_OBJECT, now, len(raw), type(msg).__name__):
+                        close_code = _anim.ABUSE_CLOSE_CODE
+                        break
                     continue
                 kind = msg.get("t")
                 if kind in ("chat", "chat_report"):
@@ -531,13 +561,49 @@ def make_realtime_router(resolve_user_from_token: Callable[[str], Awaitable[Opti
                         log.exception("chat handler failed (user_id=%s instance_id=%s)", user_id, instance_id)
                     continue
                 if kind != "state":
+                    if reject(_anim.R_UNKNOWN_TYPE, now, len(raw), kind):
+                        close_code = _anim.ABUSE_CLOSE_CODE
+                        break
                     continue
 
-                state = _clean_state(msg)
+                # ---- STATE: serverul e autoritatea. Schema stricta, allowlist pentru `anim`, permisiuni, rate limit.
+                if len(raw) > _anim.MAX_STATE_RAW_CHARS:
+                    if reject(_anim.R_STATE_TOO_LARGE, now, len(raw), raw):
+                        close_code = _anim.ABUSE_CLOSE_CODE
+                        break
+                    continue
+                verdict = _anim.validate_state_event(msg)
+                if verdict.state is None:
+                    if reject(verdict.reason, now, len(raw), msg.get("anim") if "anim" in msg else raw):
+                        close_code = _anim.ABUSE_CLOSE_CODE
+                        break
+                    continue
+                state = verdict.state
+                if verdict.dropped:
+                    reject(_anim.R_BAD_NUMBER, now, len(raw), ",".join(verdict.dropped), counts=False)
+
+                if "anim" in state:
+                    allowed = True
+                    if _anim.scope_of(state["anim"]) != _anim.SCOPE_BASIC:
+                        # animatie non-bazica: permisiunea se reconfirma din DB (ca la chat), nu din starea de la handshake
+                        st_db = await chat_user_state(user_id)
+                        allowed = _anim.can_trigger(state["anim"], social_allowed=bool(st_db and st_db.get("age_category") is not None))
+                    if not allowed:
+                        reject(_anim.R_ANIM_FORBIDDEN, now, len(raw), state["anim"], counts=False)
+                        state.pop("anim")
+                    elif not anim_limiter.allow(state["anim"], now):
+                        reject(_anim.R_ANIM_RATE, now, len(raw), state["anim"], counts=False)
+                        state.pop("anim")   # pozitia ramane valida; animatia ramane ultima acceptata
                 if not state:
                     continue
-                member.last_state = state
+                # contopim: o stare fara `anim` (animatie respinsa/limitata) nu sterge ultima animatie acceptata
+                member.last_state = {**member.last_state, **state}
                 await broadcast({"t": "state", "user_id": user_id, **state}, except_user_id=user_id)
+            if close_code is not None:
+                try:
+                    await websocket.close(code=close_code)
+                except Exception:  # noqa: BLE001
+                    pass
         except WebSocketDisconnect:
             pass
         except Exception:  # noqa: BLE001

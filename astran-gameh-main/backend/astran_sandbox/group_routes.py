@@ -192,6 +192,8 @@ def make_group_router(get_current_user, db, user_public) -> APIRouter:
         g = await db.groups.find_one({"group_id": group_id}, {"_id": 0})
         if not g:
             raise HTTPException(status_code=404, detail="Group not found")
+        if g.get("moderation_state"):   # decizie de moderare: grup indisponibil (plangerea se face din Moderare)
+            raise HTTPException(status_code=403, detail={"code": "group_moderated", "message": "This group is unavailable after a moderation decision"})
         return g
 
     async def get_membership(group_id: str, user_id: str) -> Optional[dict]:

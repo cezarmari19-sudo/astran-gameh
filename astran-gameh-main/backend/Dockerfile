@@ -31,4 +31,7 @@ USER app
 ENV ASTRAN_SANDBOX_REQUIRE_BWRAP=1
 # Esueaza build-ul/pornirea containerului daca jail-ul nu merge: `docker run ... python -m astran_sandbox.diagnose`
 EXPOSE 8000
-CMD ["sh", "-c", "uvicorn server:app --host 0.0.0.0 --port ${PORT:-8000}"]
+# --ws-max-size: plafon la nivel de TRANSPORT pentru un frame WebSocket (implicit uvicorn: 16 MB, iar receive_text() il
+# incarca integral in memorie INAINTE ca aplicatia sa-i verifice lungimea). Cel mai mare mesaj legitim e un mesaj de chat
+# (< 2000 de caractere); 64 KB e generos. Peste limita conexiunea este inchisa de uvicorn.
+CMD ["sh", "-c", "uvicorn server:app --host 0.0.0.0 --port ${PORT:-8000} --ws-max-size 65536"]

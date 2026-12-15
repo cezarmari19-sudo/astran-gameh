@@ -12,14 +12,15 @@ export type Receipt = {
   report_id: string; received_at: string; kind: string; is_dsa_notice: boolean; target_type: string; target_id: string;
   reported_content: { location: string; summary: string | null }; status: string; received: boolean; track: { path: string };
 };
+export type ReportTarget = "user" | "game" | "message" | "plugin" | "group" | "shop_item";
 export type NoticeInput = {
-  target_type: "user" | "game" | "message" | "plugin"; target_id: string; category: string; explanation: string; alleged_legal_basis?: string;
+  target_type: ReportTarget; target_id: string; category: string; explanation: string; alleged_legal_basis?: string;
   content_location?: string; reporter_name?: string; reporter_email?: string; identity_exempt?: boolean; good_faith_declaration: boolean;
 };
 
 export const modApi = {
   // utilizator
-  report: (body: { target_type: string; target_id: string; reason: string; details?: string; category?: string }) =>
+  report: (body: { target_type: string; target_id: string; reason: string; details?: string; category?: string; attachments?: string[] }) =>
     api<{ report_id: string; receipt: Receipt }>("/reports", j(body)),
   notice: (body: NoticeInput) => api<{ report_id: string; receipt: Receipt }>("/moderation/notices", j(body)),
   myReports: () => api<{ reports: any[] }>("/moderation/me/reports"),

@@ -48,11 +48,12 @@ def finite_number(v: Any) -> Optional[float]:
     return f
 
 
-def _anim_ok(text: str) -> bool:
-    """`anim` e text liber (un canal de comunicare): o amenintare reala nu se retransmite (fail-closed la eroare)."""
+def _anim_ok(value) -> bool:
+    """`anim` NU mai e text liber: doar un ID EXACT din allowlist-ul de animatii (vezi anim_policy.py). Orice altceva
+    (alt tip, sir necunoscut, prea lung, text, cod) => False. Fail-closed la orice eroare."""
     try:
-        from astran_sandbox.threat_detector import assess
-        return not assess(text).blocked
+        from astran_sandbox.anim_policy import is_valid_anim_id
+        return is_valid_anim_id(value)
     except Exception:  # noqa: BLE001
         return False
 
@@ -65,7 +66,7 @@ def clean_state(msg: dict) -> dict:
     for k in STATE_FIELDS:
         v = msg.get(k)
         if k == "anim":
-            if isinstance(v, str) and len(v) <= 32 and _anim_ok(v):
+            if _anim_ok(v):
                 out[k] = v
             continue
         n = finite_number(v)
@@ -119,7 +120,7 @@ def clean_state_technical(msg: dict) -> dict:
     for k in STATE_FIELDS:
         v = msg.get(k)
         if k == "anim":
-            if isinstance(v, str) and len(v) <= 32 and _anim_ok(v):
+            if _anim_ok(v):
                 out[k] = v
             continue
         n = finite_number(v)

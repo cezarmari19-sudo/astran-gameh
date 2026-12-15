@@ -18,6 +18,9 @@ import { useRouter, useLocalSearchParams } from "expo-router";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { Image } from "expo-image";
 import * as ImagePicker from "expo-image-picker";
+import ReportSheet from "@/src/components/ReportSheet";
+import { ms } from "@/src/i18n/modStrings";
+import { useI18n } from "@/src/i18n";
 import { api } from "@/src/api/client";
 import { CheckoutSheet } from "@/src/components/CheckoutSheet";
 import { RefundPolicyLink } from "@/src/components/ConsumerDocModal";
@@ -286,9 +289,11 @@ function ItemDetailModal({ itemId, myId, onClose, onChanged, onEdit }: {
   const [viewFiles, setViewFiles] = useState<ScriptFile[]>([]);
   const [checkoutOpen, setCheckoutOpen] = useState(false);   // CONSUM: informatii precontractuale + confirmarile A/B
   const detailRouter = useRouter();
+  const { lang } = useI18n();
+  const [reporting, setReporting] = useState(false);
 
   useEffect(() => {
-    if (!itemId) { setItem(null); setShowCode(false); return; }
+    if (!itemId) { setItem(null); setShowCode(false); setReporting(false); return; }
     setLoading(true);
     setErr(null);
     api(`/shop/items/${itemId}`)
@@ -432,6 +437,13 @@ function ItemDetailModal({ itemId, myId, onClose, onChanged, onEdit }: {
                 </Pressable>
               ) : null}
 
+              {!isOwner ? (
+                <Pressable testID="shop-report-btn" onPress={() => setReporting(true)} style={styles.outlineBtn}>
+                  <MaterialCommunityIcons name="flag-outline" size={18} color={colors.brand} />
+                  <Text style={styles.outlineBtnText}>{ms(lang, "report_item")}</Text>
+                </Pressable>
+              ) : null}
+
               {isOwner ? (
                 <View style={styles.actionRow}>
                   <Pressable testID="shop-edit-btn" onPress={() => onEdit(item)} style={[styles.outlineBtn, { flex: 1 }]}>
@@ -447,6 +459,8 @@ function ItemDetailModal({ itemId, myId, onClose, onChanged, onEdit }: {
             </ScrollView>
           )}
         </View>
+
+        {reporting && item ? <ReportSheet visible targetType="shop_item" targetId={item.item_id} onClose={() => setReporting(false)} /> : null}
 
         {checkoutOpen && item ? (
           <CheckoutSheet visible productType="shop_item" productId={item.item_id}

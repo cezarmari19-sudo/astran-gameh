@@ -146,7 +146,7 @@ async def ensure_indexes(db) -> None:
     await db[EXPORT_COLLECTION].create_index([("user_id", 1), ("created_at", -1)])
     await db[REAUTH_CODE_COLLECTION].create_index("user_id", unique=True)
     await db[REAUTH_CODE_COLLECTION].create_index("expires_at", expireAfterSeconds=0)
-    for coll in ("astran_ledger", "reports", "security_audit_log", "group_chat_messages", "consent_events", "merchant_profiles", "merchant_audit", "content_policy_strikes"):
+    for coll in ("astran_ledger", "reports", "security_audit_log", "group_chat_messages", "consent_events", "merchant_profiles", "merchant_audit", "content_policy_strikes", "report_attachments"):
         await db[coll].create_index([("account_deleted", 1), ("retain_until", 1)])
 
 
@@ -496,6 +496,10 @@ async def _step_records(db, uid: str, pseud: str) -> None:
     await db.astran_ledger.update_many({"counterparty_id": uid}, {"$set": {"counterparty_id": pseud}})
     # Rapoarte (moderare): reporter / tinta / contextul copiat al mesajelor
     await db.reports.update_many({"reporter_id": uid}, {"$set": {"reporter_id": pseud, "account_deleted": True, "retain_until": mod}})
+    await db.report_attachments.update_many({"uploader_id": uid}, {"$set": {"uploader_id": pseud, "account_deleted": True, "retain_until": mod}})
+    for r in await db.report_dedupe.find({}, {"_id": 0, "key": 1}).to_list(None):
+        if r["key"].startswith(uid + "|"):
+            await db.report_dedupe.delete_one({"key": r["key"]})
     await db.reports.update_many({"target_type": "user", "target_id": uid},
                                  {"$set": {"target_id": pseud, "account_deleted": True, "retain_until": mod}})
     await db.reports.update_many({"context.sender_id": uid},
@@ -517,7 +521,7 @@ async def sweep_retention(db, now: Optional[datetime] = None) -> int:
     """Elimina definitiv datele pseudonimizate al caror termen de pastrare a expirat."""
     now = now or _now()
     total = 0
-    for coll in ("astran_ledger", "reports", "security_audit_log", "group_chat_messages", "consent_events", "merchant_profiles", "merchant_audit", "content_policy_strikes"):
+    for coll in ("astran_ledger", "reports", "security_audit_log", "group_chat_messages", "consent_events", "merchant_profiles", "merchant_audit", "content_policy_strikes", "report_attachments"):
         res = await db[coll].delete_many({"account_deleted": True, "retain_until": {"$lte": now}})
         total += getattr(res, "deleted_count", 0) or 0
     res = await db[DELETION_COLLECTION].delete_many({"status": "completed", "expires_at": {"$lte": now}})

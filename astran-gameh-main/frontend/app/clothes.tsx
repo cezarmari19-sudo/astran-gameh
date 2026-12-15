@@ -8,6 +8,9 @@ import { api } from "@/src/api/client";
 import { CheckoutSheet } from "@/src/components/CheckoutSheet";
 import { useAccountPassword, withAccountPassword } from "@/src/components/AccountPasswordModal";
 import SellerInfoCard from "@/src/components/SellerInfoCard";
+import ReportSheet from "@/src/components/ReportSheet";
+import { ms } from "@/src/i18n/modStrings";
+import { useAuth } from "@/src/context/AuthContext";
 import { useI18n } from "@/src/i18n";
 import { colors, radius, spacing } from "@/src/theme";
 
@@ -21,6 +24,8 @@ export default function ClothesStore() {
   const [err, setErr] = useState<string | null>(null);
   const [checkout, setCheckout] = useState<any>(null);
   const pw = useAccountPassword();
+  const { user } = useAuth();
+  const [reportId, setReportId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -86,6 +91,12 @@ export default function ClothesStore() {
                   {item.owned ? L("Deținut", "Owned") : busy === item.item_id ? "…" : item.price > 0 ? `${item.price} Astrans` : L("Gratuit", "Free")}
                 </Text>
               </Pressable>
+              {item.owner_id !== user?.user_id ? (
+                <Pressable onPress={() => setReportId(item.item_id)} style={s.report} testID={`report-${item.item_id}`}>
+                  <MaterialCommunityIcons name="flag-outline" size={14} color={colors.onSurface} />
+                  <Text style={s.sub}>{ms(lang, "report_item")}</Text>
+                </Pressable>
+              ) : null}
             </View>
           )}
         />
@@ -95,6 +106,7 @@ export default function ClothesStore() {
           onClose={() => setCheckout(null)}
           onConfirmed={(id) => { const it = checkout; setCheckout(null); buy(it, id); }} />
       ) : null}
+      {reportId ? <ReportSheet visible targetType="shop_item" targetId={reportId} onClose={() => setReportId(null)} /> : null}
       {pw.element}
     </SafeAreaView>
   );
@@ -113,4 +125,5 @@ const s = StyleSheet.create({
   sub: { color: colors.onSurface, opacity: 0.6, fontSize: 12 },
   btn: { marginTop: spacing.sm, minHeight: 44, borderRadius: radius.md, backgroundColor: "#2f6bff", alignItems: "center", justifyContent: "center" },
   btnText: { color: "#fff", fontWeight: "800" },
+  report: { minHeight: 40, flexDirection: "row", gap: 6, alignItems: "center", justifyContent: "center" },
 });

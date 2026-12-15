@@ -614,26 +614,32 @@ class WebSocketFlow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([m for m in wm.of("chat") if m["user_id"] != "m1"], [])
         self.assertNotIn("ocolire", json.dumps(wa.sent + wm.sent))     # tipurile alternative nu produc nicio livrare
 
-    async def test_10_free_text_in_state_anim_does_not_cross_categories(self):
-        """`anim` (<=32 caractere, text liber) ar fi un canal de comunicare ocolit."""
+    async def test_10_free_text_in_state_anim_is_never_delivered_to_anyone(self):
+        """`anim` nu mai e text liber: un text ar fi un canal de comunicare ocolit. Serverul accepta doar ID-uri din
+        allowlist (anim_policy.py); orice alt text respinge intreg evenimentul, indiferent de categoria de varsta."""
         for uid, cat in (("a1", ADULT), ("a2", ADULT), ("m1", MINOR), ("m2", MINOR)):
             self.add_user(uid, cat)
         wa1, wa2, wm1, wm2 = [await self.connect(u) for u in ("a1", "a2", "m1", "m2")]
         wa1.push({"t": "state", "x": 1, "y": 0, "z": 2, "ry": 0, "anim": "scrie-mi-pe-discord"})
         wm1.push({"t": "state", "x": 5, "y": 0, "z": 5, "ry": 0, "anim": "salut-minori"})
         await self.settle()
+        everything = json.dumps([w.sent for w in (wa1, wa2, wm1, wm2)])
+        self.assertNotIn("scrie-mi", everything)                    # nici intre aceeasi categorie, nici intre categorii
+        self.assertNotIn("salut-minori", everything)
+        self.assertEqual([m for w in (wa1, wa2, wm1, wm2) for m in w.of("state")], [])   # evenimentele invalide nu se retransmit deloc
+        # ID-urile din allowlist sunt enum-uri fara continut liber: ajung la toti (aceeasi lume, aceleasi animatii)
+        wa1.push({"t": "state", "x": 1, "y": 0, "z": 2, "ry": 0, "anim": "walk"})
+        wm1.push({"t": "state", "x": 5, "y": 0, "z": 5, "ry": 0, "anim": "jump"})
+        await self.settle()
         st = lambda ws, uid: [m for m in ws.of("state") if m["user_id"] == uid]
-        self.assertEqual(st(wa2, "a1")[0]["anim"], "scrie-mi-pe-discord")
-        self.assertEqual(st(wm2, "m1")[0]["anim"], "salut-minori")
-        self.assertNotIn("anim", st(wm1, "a1")[0])          # pozitia ajunge (aceeasi lume), textul nu
-        self.assertEqual(st(wm1, "a1")[0]["x"], 1)
-        self.assertNotIn("anim", st(wa1, "m1")[0])
+        for w in (wa2, wm1, wm2):
+            self.assertEqual(st(w, "a1")[0]["anim"], "walk")
+        for w in (wa1, wa2, wm2):
+            self.assertEqual(st(w, "m1")[0]["anim"], "jump")
         late = await self.connect_late()
-        roster = late.of("roster")[0]["players"]
-        by = {p["user_id"]: p for p in roster}
-        self.assertNotIn("anim", by["a1"])
-        self.assertEqual(by["m1"]["anim"], "salut-minori")
-        self.assertNotIn("scrie-mi", json.dumps(wm1.sent + wm2.sent + late.sent))
+        by = {p["user_id"]: p for p in late.of("roster")[0]["players"]}
+        self.assertEqual((by["a1"]["anim"], by["m1"]["anim"]), ("walk", "jump"))
+        self.assertNotIn("scrie-mi", json.dumps(late.sent))
 
     async def connect_late(self):
         self.add_user("m3", MINOR)
@@ -655,9 +661,13 @@ class WebSocketFlow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(wu.of("chat"), [])
         self.assertEqual(wu2.of("chat"), [])
         self.assertEqual([m for m in wa.of("chat") + wm.of("chat") if m["user_id"] in ("u1", "u2")], [])
-        wu.push({"t": "state", "x": 1, "y": 0, "z": 0, "ry": 0, "anim": "ceva"})
+        wu.push({"t": "state", "x": 1, "y": 0, "z": 0, "ry": 0, "anim": "ceva"})     # text liber: respins integral
         await self.settle()
-        self.assertNotIn("anim", [m for m in wa.of("state") if m["user_id"] == "u1"][0])
+        self.assertEqual([m for m in wa.of("state") if m["user_id"] == "u1"], [])
+        self.assertNotIn("ceva", json.dumps(wa.sent + wm.sent))
+        wu.push({"t": "state", "x": 1, "y": 0, "z": 0, "ry": 0, "anim": "idle"})     # ID valid: trece (doar enum)
+        await self.settle()
+        self.assertEqual([m for m in wa.of("state") if m["user_id"] == "u1"][0]["anim"], "idle")
 
     async def test_connecting_to_an_instance_one_is_not_in_is_rejected(self):
         self.add_user("m1", MINOR, member=False)
@@ -666,19 +676,20 @@ class WebSocketFlow(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(ws.accepted)
 
     async def test_remote_process_state_relay_applies_the_same_anim_rule(self):
+        """Calea Redis: nici starea venita de la alt proces nu e de incredere - anim in afara allowlist-ului se elimina."""
         RT = self.RT
         a, m, u = (RT._RoomMember(ws=FakeWS(), user_id=i, username=i, age_category=c) for i, c in (("a", ADULT), ("m", MINOR), ("u", None)))
         room = RT.hub.room("inst_remote_test")
         room.members.update({"a": a, "m": m, "u": u})
         try:
             await RT.hub.relay_remote("inst_remote_test", {"t": "state", "user_id": "far", "x": 1, "anim": "secret", "cat": ADULT})
-            self.assertEqual(a.ws.sent[0]["anim"], "secret")
-            self.assertNotIn("anim", m.ws.sent[0]); self.assertNotIn("anim", u.ws.sent[0])
-            self.assertNotIn("cat", a.ws.sent[0])                     # categoria nu ajunge la clienti
             for member in (a, m, u):
+                self.assertNotIn("anim", member.ws.sent[0])           # text liber: eliminat pentru TOTI
+                self.assertEqual(member.ws.sent[0]["x"], 1.0)        # pozitia ramane
+                self.assertNotIn("cat", member.ws.sent[0])           # categoria nu ajunge la clienti
                 member.ws.sent.clear()
-            await RT.hub.relay_remote("inst_remote_test", {"t": "state", "user_id": "far", "x": 1, "anim": "secret"})   # fara `cat`
-            self.assertTrue(all("anim" not in x.ws.sent[0] for x in (a, m, u)))
+            await RT.hub.relay_remote("inst_remote_test", {"t": "state", "user_id": "far", "x": 1, "anim": "run"})
+            self.assertTrue(all(x.ws.sent[0]["anim"] == "run" for x in (a, m, u)))   # ID valid: ajunge la toti
         finally:
             RT.hub.rooms.pop("inst_remote_test", None)
 

@@ -52,6 +52,8 @@
     "moderation_corrections": "2.6",
     "moderation_decisions": "2.6",
     "moderation_notifications": "2.6",
+    "report_attachments": "2.6",
+    "report_dedupe": "2.6",
     "report_evidence": "2.6",
     "report_internal_notes": "2.6",
     "reports": "2.6",

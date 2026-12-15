@@ -241,6 +241,8 @@ def make_clothes_router(get_current_user, db) -> APIRouter:
             raise HTTPException(status_code=404, detail="Item not found")
         if it["owner_id"] != current["user_id"] and not current.get("is_platform_admin"):
             raise HTTPException(status_code=403, detail="Not the owner")
+        if it.get("moderation_state"):
+            raise HTTPException(status_code=403, detail={"code": "item_moderated", "message": "This item was moderated"})
         return it
 
     async def seller_gate(seller_id: str) -> None:
@@ -416,6 +418,8 @@ def make_clothes_router(get_current_user, db) -> APIRouter:
         it = await get_item(item_id)
         # owns() INAINTE de visible(): cine a platit pastreaza accesul si dupa ce itemul devine privat
         is_owned = await owns(current["user_id"], it)
+        if it.get("moderation_state") == "removed" and it["owner_id"] != current["user_id"]:
+            raise HTTPException(status_code=404, detail="Item not found")
         if it.get("delisted") and not (is_owned and it["owner_id"] != current["user_id"]):
             raise HTTPException(status_code=404, detail="Item not found")   # retras: doar cumparatorii il mai vad
         if not is_owned and not visible(it, current):
@@ -442,6 +446,8 @@ def make_clothes_router(get_current_user, db) -> APIRouter:
     async def buy_item(item_id: str, current=Depends(get_current_user), body: Optional[BuyItemBody] = None):
         await ensure_indexes()
         it = await get_item(item_id)
+        if it.get("moderation_state"):
+            raise HTTPException(status_code=404, detail="Item not found")
         if it.get("delisted"):
             raise HTTPException(status_code=404, detail="Item not found")
         if it["owner_id"] == current["user_id"]:
@@ -547,7 +553,7 @@ def make_clothes_router(get_current_user, db) -> APIRouter:
             return {"items": []}
         docs = await db.clothes_items.find({"item_id": {"$in": item_ids}}, {"_id": 0}).to_list(200)
         idx = {d["item_id"]: d for d in docs}
-        return {"items": [_public_item(idx[i], True) for i in item_ids if i in idx]}
+        return {"items": [_public_item(idx[i], True) for i in item_ids if i in idx and idx[i].get("moderation_state") != "removed"]}
 
     @router.get("/mine/drafts")
     async def my_drafts(current=Depends(get_current_user)):

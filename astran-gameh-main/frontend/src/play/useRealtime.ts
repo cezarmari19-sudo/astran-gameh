@@ -17,6 +17,8 @@
 // "ghicim" (extrapolam) unde o sa fie, ci doar sa interpolam intre doua puncte reale.
 
 import { wsUrl } from "@/src/api/client";
+import type { AnimId } from "@/src/play/animIds";
+import { isAnimId } from "@/src/play/animIds";
 import {
   ChatState, PENDING_TIMEOUT_MS, addPending, applyHistory, applyMessage, applyServerError, blockLocal,
   expirePending, failAllSending, failPending, initialChatState, normalizeInput, removePending,
@@ -27,16 +29,16 @@ export type RemotePlayerState = {
   user_id: string;
   username?: string;
   x: number; y: number; z: number; ry: number;
-  anim?: string;
+  anim?: AnimId; // doar ID din allowlist (vezi animIds.ts); orice alta valoare primita se ignora
   updatedAt: number; // Date.now() local, la ultimul pachet primit - vezi STALE_AFTER_MS mai jos
 };
 
 // O "poza" (snapshot) primita de la server, cu timpul LOCAL (Date.now()) la care a ajuns -
 // nu timpul de pe server (nu sincronizam ceasuri intre client si server, nu e nevoie: tot
 // ce conteaza e distanta intre doua sosiri consecutive, masurata local, pe acelasi ceas).
-type Sample = { x: number; y: number; z: number; ry: number; anim?: string; t: number };
+type Sample = { x: number; y: number; z: number; ry: number; anim?: AnimId; t: number };
 
-export type RenderState = { x: number; y: number; z: number; ry: number; anim?: string };
+export type RenderState = { x: number; y: number; z: number; ry: number; anim?: AnimId };
 // Alias separat, NU inline - un generic scris direct ca tip de retur al unei functii
 // (`function f(): Map<string, X>`) a blocat parser-ul Babel folosit de Metro la build-ul
 // EAS (desi e sintaxa TS perfect valida, acceptata de tsc) - vezi getRenderState() mai jos.
@@ -69,7 +71,8 @@ export type RealtimeHandle = {
   // Nu trimite imediat pe retea - doar retine "ultima stare cunoscuta", trimisa la
   // urmatorul tick al timer-ului intern (vezi SEND_INTERVAL_MS). Apelabil in fiecare
   // frame de randare, fara sa coste un send() de fiecare data.
-  sendState: (s: { x: number; y: number; z: number; ry: number; anim?: string }) => void;
+  // `anim` trebuie sa fie un ID din allowlist (AnimId); orice altceva nu se trimite. Coordonatele non-finite se ignora.
+  sendState: (s: { x: number; y: number; z: number; ry: number; anim?: AnimId }) => void;
   connected: () => boolean;
   close: () => void;
 };
@@ -104,9 +107,10 @@ const STALE_CHECK_INTERVAL_MS = 2000;
 const RECONNECT_DELAY_MS = 1500;
 // Coduri de inchidere trimise de backend/realtime.py care NU se rezolva reconectand:
 // 4401 = token invalid, 4403 = nu esti membru al instantei, 4409 = inlocuit de o conexiune
-// noua a aceluiasi cont. Reconectarea la 4409 punea doua dispozitive ale aceluiasi cont
-// intr-o bucla infinita in care se dau afara reciproc.
-const NO_RECONNECT_CODES = new Set([4401, 4403, 4409]);
+// noua a aceluiasi cont, 4429 = conexiune inchisa de server pentru abuz (evenimente invalide/flood).
+// Reconectarea la 4409 punea doua dispozitive ale aceluiasi cont intr-o bucla infinita in care se dau afara reciproc;
+// la 4429 reconectarea automata ar relua abuzul.
+const NO_RECONNECT_CODES = new Set([4401, 4403, 4409, 4429]);
 
 export function connectRealtime(
   gameId: string,
@@ -121,7 +125,7 @@ export function connectRealtime(
   let ws: WebSocket | null = null;
   let closedByUs = false;
   let isConnected = false;
-  let pendingState: { x: number; y: number; z: number; ry: number; anim?: string } | null = null;
+  let pendingState: { x: number; y: number; z: number; ry: number; anim?: AnimId } | null = null;
 
   // ---- CHAT: stare + abonati (vezi ChatApi mai sus)
   let chatState: ChatState = initialChatState();
@@ -166,7 +170,8 @@ export function connectRealtime(
       y: typeof partial.y === "number" ? partial.y : prev?.y ?? 0,
       z: typeof partial.z === "number" ? partial.z : prev?.z ?? 0,
       ry: typeof partial.ry === "number" ? partial.ry : prev?.ry ?? 0,
-      anim: partial.anim ?? prev?.anim,
+      // validat ca si pe server: doar ID din allowlist; altfel ramane ultima animatie valida
+      anim: isAnimId(partial.anim) ? partial.anim : prev?.anim,
       updatedAt: Date.now(),
     };
     remotePlayers.set(user_id, merged);
@@ -307,7 +312,11 @@ export function connectRealtime(
     appearances,
     remotePlayers,
     getRenderState,
-    sendState: (s) => { pendingState = s; },
+    sendState: (s) => {
+      // validare in plus pe client (serverul oricum decide): fara coordonate non-finite, fara anim in afara allowlist-ului
+      if (!Number.isFinite(s.x) || !Number.isFinite(s.y) || !Number.isFinite(s.z) || !Number.isFinite(s.ry)) return;
+      pendingState = isAnimId(s.anim) ? { x: s.x, y: s.y, z: s.z, ry: s.ry, anim: s.anim } : { x: s.x, y: s.y, z: s.z, ry: s.ry };
+    },
     connected: () => isConnected,
     close: () => {
       closedByUs = true;

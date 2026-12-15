@@ -46,3 +46,12 @@ Testele folosesc DB și broker simulate (fastapi/MongoDB nu sunt disponibile în
 backend: `server.py`, `astran_sandbox/login_link.py` (nou), `astran_sandbox/test_login_link.py` (nou), `legal/data_inventory.json`
 frontend: `app/index.tsx`, `app/(auth)/login.tsx`, `src/context/AuthContext.tsx`, `src/api/client.ts`,
 `src/auth/loginLink.ts`, `src/auth/pendingLogin.ts`, `src/auth/loginLink.test.mts` (noi)
+
+## Reverificare (14.12.2026, pe v15)
+- Testele de login prin link: 12/12 trecute (11 existente + 1 nou: linkul atacatorului peste un login pornit de victimă).
+- Control: cu verificarea `login_state`/`verifier` scoasă temporar, testele pică; cu ea repusă, trec.
+- Problemă găsită și reparată: codul de email (verificare / resetare parolă) putea fi acceptat de 4 cereri
+  simultane din 4. Acum consumul este atomic (`email_verification.py`, test `test_code_single_use.py`).
+- Module rulate separat: toate trec, cu teste sărite; `test_real_jail` și `test_sandbox_security` nu au rulat
+  (lipsește `pytest`). Rularea cu `unittest discover` într-un singur proces dă erori și 1 eșec
+  (`test_ticket_expired`), deși modulele trec separat: izolarea testelor trebuie reparată.

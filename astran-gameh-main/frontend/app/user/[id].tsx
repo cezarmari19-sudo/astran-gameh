@@ -6,7 +6,9 @@ import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useI18n } from "@/src/i18n";
 import { useAuth } from "@/src/context/AuthContext";
 import { api } from "@/src/api/client";
-import { PrimaryButton } from "@/src/components/ui";
+import ReportSheet from "@/src/components/ReportSheet";
+import { ms } from "@/src/i18n/modStrings";
+import { PrimaryButton, SecondaryButton } from "@/src/components/ui";
 import { colors, radius, spacing } from "@/src/theme";
 import { errorKey, friendRequestErrorKey } from "@/src/dm/dmStore";
 
@@ -24,6 +26,7 @@ export default function UserProfileScreen() {
   const [failed, setFailed] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [reporting, setReporting] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -102,6 +105,8 @@ export default function UserProfileScreen() {
             <PrimaryButton label={t("add_friend")} icon="account-plus-outline" onPress={() => sendOrAccept("/friends/request")} disabled={busy} testID="user-add" />
           )}
           {notice ? <Text style={styles.error}>{notice}</Text> : null}
+          {self ? null : <SecondaryButton label={ms(lang, "report_user")} icon="flag-outline" onPress={() => setReporting(true)} testID="user-report" />}
+          {reporting ? <ReportSheet visible targetType="user" targetId={String(id)} onClose={() => setReporting(false)} /> : null}
         </ScrollView>
       )}
     </SafeAreaView>

@@ -43,7 +43,7 @@ class _Strict(BaseModel):
 
 class PublicNoticeBody(_Strict):
     content_url: Optional[str] = Field(default=None, max_length=600)
-    target_type: Optional[Literal["user", "game"]] = None
+    target_type: Optional[Literal["user", "game", "group", "shop_item"]] = None
     target_id: Optional[str] = Field(default=None, max_length=64)
     account_username: Optional[str] = Field(default=None, max_length=64)
     category: Literal[tuple(MS.CATEGORIES)] = "illegal_content"   # type: ignore[valid-type]
@@ -63,7 +63,7 @@ class PublicStatusBody(_Strict):
 
 
 class OwnInitiativeBody(_Strict):
-    target_type: Literal["user", "game", "message", "plugin"]
+    target_type: Literal["user", "game", "message", "plugin", "group", "shop_item"]
     target_id: str = Field(min_length=1, max_length=128)
     category: Literal[tuple(MS.CATEGORIES)]   # type: ignore[valid-type]
     summary: str = Field(min_length=10, max_length=MS.MAX_TEXT)
@@ -102,7 +102,7 @@ class _Authority(_Strict):
 
 class _Target(_Strict):
     url: Optional[str] = Field(default=None, max_length=600)
-    target_type: Optional[Literal["user", "game", "message"]] = None
+    target_type: Optional[Literal["user", "game", "message", "group", "shop_item"]] = None
     target_id: Optional[str] = Field(default=None, max_length=64)
     account_username: Optional[str] = Field(default=None, max_length=64)
 
